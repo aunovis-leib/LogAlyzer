@@ -27,11 +27,18 @@ namespace LogAlyzer.Models
         public string[] Detail { get; set; } = [];
 
         /// <summary>Dynamic column values (used for CSV parsing). Key = header/column name.</summary>
-        public Dictionary<string, string> Fields { get; set; } = new();
+        public Dictionary<string, string> Fields
+        {
+            get => _fields ??= new();
+            set => _fields = value;
+        }
+
+        // Created on first access so that non-CSV entries do not pay for an empty dictionary.
+        private Dictionary<string, string>? _fields;
 
         /// <summary>Indexer for XAML binding to dynamic CSV columns, e.g. {Binding [ColumnName]}.</summary>
         public string this[string key] =>
-            Fields.TryGetValue(key, out var value) ? value : string.Empty;
+            _fields is not null && _fields.TryGetValue(key, out var value) ? value : string.Empty;
 
         private string? _highlightColor;
         public string? HighlightColor
