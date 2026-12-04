@@ -191,6 +191,22 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         return matchCount;
     }
     public ICollectionView LogFilesView { get; }
+
+    // LogFilesView as the ListCollectionView it always is (the source is an IList), for CustomSort.
+    private readonly ListCollectionView _logFilesListView;
+
+    private LogSortOrder? _sortOrder;
+
+    /// <summary>
+    /// The sort order of <see cref="LogFilesView"/>; null shows the entries in file order.
+    /// Change it through <see cref="SortByColumn"/> and <see cref="SortByCsvColumn"/>.
+    /// </summary>
+    public LogSortOrder? SortOrder
+    {
+        get => _sortOrder;
+        private set => SetProperty(ref _sortOrder, value);
+    }
+
     public RangeObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
 
     private int _highlightsVersion;
@@ -608,6 +624,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         }
 
         LogFilesView = CollectionViewSource.GetDefaultView(LogFilesEntries);
+        _logFilesListView = (ListCollectionView)LogFilesView;
         LogFilesView.Filter = FilterByType;
         RuleMatchResults.CollectionChanged += (_, __) => OnPropertyChanged(nameof(ShowRuleMatchesTab));
         FileExplorerVM.FilesSelected += OnExplorerFilesSelected;
@@ -619,15 +636,17 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         {
             settingsViewModel.AutoReloadToggled += (sender, enabled) =>
             {
+                // Sorting does not change which entries are visible, so neither the filtered
+                // count nor the rule matches (FilterChanged) need updating.
                 if (enabled && _currentLoadedFiles.Length > 0)
                 {
-                    ApplyNewestFirstSort();
+                    // Newest first; equal timestamps by descending line number.
+                    ApplySortOrder(new LogSortOrder(LogSortColumn.Date, ListSortDirection.Descending));
                     StartAutoReload();
                 }
                 else
                 {
-                    ApplyDefaultDateSort(settingsViewModel);
-                    RefreshView();
+                    ApplySortOrder(CreateDefaultSortOrder());
                     StopAutoReload();
                 }
             };
@@ -662,7 +681,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         UpdateAvailableDates();
 
         // Initialize default sort by Date
-        ApplyDefaultDateSort(settingsViewModel);
+        ApplySortOrder(CreateDefaultSortOrder());
 
         LogFilesEntries.CollectionChanged += (_, __) =>
         {
@@ -1209,6 +1228,9 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                 var commitPending = pendingEntries.Count > 0 && (loadCompleted || !fastLoadMode);
                 using (LogFilesView.DeferRefresh())
                 {
+                    // Inside the deferral, so a changed sort does not re-sort the view separately.
+                    ResetSortIfCsvColumnMissing();
+
                     if (commitPending)
                     {
                         _suppressAvailableTypesUpdate = true;
@@ -1678,27 +1700,89 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         FilterToDate = LogFilesEntries.Max(e => e.Date.Date);
     }
 
-    private void ApplyDefaultDateSort(SettingsViewModel? settingsViewModel)
+    /// <summary>
+    /// Sorts by a fixed column (a column header click). Choosing the current sort column again
+    /// reverses the direction; a newly chosen Date column starts in the direction from the
+    /// settings, any other column ascending.
+    /// </summary>
+    public void SortByColumn(LogSortColumn column)
     {
-        if (settingsViewModel == null || LogFilesView == null)
-            return;
+        if (column == LogSortColumn.CsvField)
+        {
+            throw new ArgumentException($"Use {nameof(SortByCsvColumn)} for CSV columns.", nameof(column));
+        }
 
-        var sortDirection = settingsViewModel.DateSortDescending ? ListSortDirection.Descending : ListSortDirection.Ascending;
-        LogFilesView.SortDescriptions.Clear();
-        LogFilesView.SortDescriptions.Add(new SortDescription(nameof(LogFileEntry.Date), sortDirection));
+        ApplySortOrder(new LogSortOrder(column, GetNextSortDirection(column, null)));
     }
 
-    private void ApplyNewestFirstSort()
+    /// <summary>
+    /// Sorts by a CSV column (a column header click); choosing the current sort column again
+    /// reverses the direction. Ignored for columns that the loaded files do not have.
+    /// </summary>
+    public void SortByCsvColumn(string columnName)
     {
-        if (LogFilesView == null)
+        if (!IsCsvMode || !CsvDisplayColumns.Contains(columnName))
         {
             return;
         }
 
-        LogFilesView.SortDescriptions.Clear();
-        LogFilesView.SortDescriptions.Add(new SortDescription(nameof(LogFileEntry.Date), ListSortDirection.Descending));
-        LogFilesView.SortDescriptions.Add(new SortDescription(nameof(LogFileEntry.LineNumber), ListSortDirection.Descending));
-        RefreshView();
+        ApplySortOrder(new LogSortOrder(
+            LogSortColumn.CsvField,
+            GetNextSortDirection(LogSortColumn.CsvField, columnName),
+            columnName));
+    }
+
+    private ListSortDirection GetNextSortDirection(LogSortColumn column, string? csvColumn)
+    {
+        if (SortOrder is { } current
+            && current.Column == column
+            && string.Equals(current.CsvColumn, csvColumn, StringComparison.Ordinal))
+        {
+            return current.Direction == ListSortDirection.Ascending
+                ? ListSortDirection.Descending
+                : ListSortDirection.Ascending;
+        }
+
+        return column == LogSortColumn.Date && Settings?.DateSortDescending == true
+            ? ListSortDirection.Descending
+            : ListSortDirection.Ascending;
+    }
+
+    /// <summary>Sort by date in the direction from the settings; without settings, file order.</summary>
+    private LogSortOrder? CreateDefaultSortOrder()
+    {
+        if (Settings is null)
+        {
+            return null;
+        }
+
+        var direction = Settings.DateSortDescending ? ListSortDirection.Descending : ListSortDirection.Ascending;
+        return new LogSortOrder(LogSortColumn.Date, direction);
+    }
+
+    /// <summary>
+    /// Falls back to the default sort when the view is sorted by a CSV column that the loaded
+    /// files no longer have.
+    /// </summary>
+    private void ResetSortIfCsvColumnMissing()
+    {
+        if (SortOrder is { Column: LogSortColumn.CsvField, CsvColumn: { } csvColumn }
+            && (!IsCsvMode || !CsvDisplayColumns.Contains(csvColumn)))
+        {
+            ApplySortOrder(CreateDefaultSortOrder());
+        }
+    }
+
+    /// <summary>
+    /// Sorts the view with a typed comparer. Assigning CustomSort re-sorts the view once, while
+    /// SortDescriptions use a reflection-based comparer and re-sort on every Clear and Add.
+    /// </summary>
+    private void ApplySortOrder(LogSortOrder? sortOrder)
+    {
+        SortOrder = sortOrder;
+        _logFilesListView.CustomSort = sortOrder is null
+            ? null
+            : new LogFileEntryComparer(sortOrder, _logFilesListView.Culture);
     }
 
     private static bool TryParseTimeInput(string? value, out TimeOnly? parsed, out string normalized)
