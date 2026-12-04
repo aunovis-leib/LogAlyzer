@@ -36,7 +36,7 @@ public partial class MainViewModel : ObservableObject
     private string _globalSearchText = string.Empty;
 
     public ObservableCollection<LogFileEntry> SearchResults { get; } = [];
-    public ObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
+    public Collections.RangeObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
 
     [ObservableProperty]
     private LogFileEntry? _selectedSearchResult;
@@ -494,11 +494,8 @@ public partial class MainViewModel : ObservableObject
             .ThenBy(entry => entry.LineNumber)
             .ToList();
 
-        RuleMatchResults.Clear();
-        foreach (var entry in ruleMatches)
-        {
-            RuleMatchResults.Add(entry);
-        }
+        // Single Reset notification instead of one per match (the bound view is grouped).
+        RuleMatchResults.ReplaceAll(ruleMatches);
 
         if (RuleMatchResults.Count == 0)
         {

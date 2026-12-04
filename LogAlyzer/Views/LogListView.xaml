@@ -276,6 +276,7 @@
                                 <ctrls:LogMiniMap x:Name="MiniMap"
                                                   Entries="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=ListView}}"
                                                   SourceListView="{Binding RelativeSource={RelativeSource AncestorType=ListView}}"
+                                                  HighlightsVersion="{Binding DataContext.HighlightsVersion, RelativeSource={RelativeSource AncestorType=ListView}}"
                                                   MinimumMarkerHeight="1.2"
                                                   Panel.ZIndex="0"
                                                   Visibility="{Binding DataContext.SettingsVM.ShowMiniMap, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibilityConverter}}" />
