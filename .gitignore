@@ -28,6 +28,8 @@ bin/*
 *.so
 *.dSYM/
 *.class
+# Temporary projects of the WPF markup compiler, left behind by aborted builds
+*_wpftmp.csproj
 
 # Rider
 .idea/
