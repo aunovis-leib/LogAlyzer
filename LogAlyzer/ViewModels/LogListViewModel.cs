@@ -191,7 +191,29 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         return matchCount;
     }
     public ICollectionView LogFilesView { get; }
-    public ObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
+    public RangeObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
+
+    private int _highlightsVersion;
+
+    /// <summary>
+    /// Incremented whenever the highlight colors of the entries change, so that views (the minimap)
+    /// can redraw without subscribing to every single entry.
+    /// </summary>
+    public int HighlightsVersion
+    {
+        get => _highlightsVersion;
+        private set => SetProperty(ref _highlightsVersion, value);
+    }
+
+    // Counts full highlight passes; lets a running load detect that the rules changed meanwhile.
+    private int _highlightPassCount;
+
+    // Up to this many auto-reloaded entries are inserted one by one (the view places each at its
+    // sorted position); larger batches are added in one go, which re-sorts the whole view once.
+    private const int IncrementalAppendLimit = 1000;
+
+    // Smallest batch committed to the visible collection while loading progressively.
+    private const int MinProgressiveCommitSize = 2000;
     public bool ShowRuleMatchesTab => RuleMatchResults.Count > 0;
 
     [ObservableProperty]
@@ -779,21 +801,11 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                         {
                             var maxEntries = Math.Max(1, _appSettings.Settings.SettingsView?.MaxEntriesPerList ?? int.MaxValue);
                             var remaining = Math.Max(0, maxEntries - LogFilesEntries.Count);
-                            foreach (var entry in newEntries.Take(remaining))
-                            {
-                                entry.LineNumber = LogFilesEntries.Count + 1;
-                                LogFilesEntries.Add(entry);
-                            }
-                            if (newEntries.Count > 0)
-                            {
-                                NewEntriesCount = totalNewEntries;
-                                HasNewEntries = true;
-                                UpdateAvailableTypes();
-                                UpdateAvailableDates();
-                                UpdateHighlights();
-                                RefreshView();
-                                EntriesReloaded?.Invoke(this, EventArgs.Empty);
-                            }
+                            AppendReloadedEntries(newEntries.Take(remaining).ToList());
+
+                            NewEntriesCount = totalNewEntries;
+                            HasNewEntries = true;
+                            EntriesReloaded?.Invoke(this, EventArgs.Empty);
                         }, DispatcherPriority.Background);
                     }
                 }
@@ -822,6 +834,62 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         {
             Interlocked.Exchange(ref _isProcessingAutoReload, 0);
         }
+    }
+
+    /// <summary>
+    /// Adds entries read by auto-reload with work proportional to the number of new entries:
+    /// the per-entry collection handler (which rescans all loaded entries) is suppressed, highlight
+    /// rules run only on the new entries, and the view is not refreshed as a whole.
+    /// </summary>
+    private void AppendReloadedEntries(List<LogFileEntry> entries)
+    {
+        var firstLineNumber = LogFilesEntries.Count + 1;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            entries[i].LineNumber = firstLineNumber + i;
+        }
+
+        var activeRules = GetActiveHighlightRules();
+        var newEntriesHighlighted = activeRules is not null && ApplyHighlightRules(entries, activeRules);
+        var hasNewType = entries.Exists(entry => !AvailableTypes.Contains(entry.Type));
+
+        var wasSuppressed = _suppressAvailableTypesUpdate;
+        _suppressAvailableTypesUpdate = true;
+        try
+        {
+            if (entries.Count <= IncrementalAppendLimit)
+            {
+                // The view inserts each entry at its sorted, filtered position.
+                foreach (var entry in entries)
+                {
+                    LogFilesEntries.Add(entry);
+                }
+            }
+            else
+            {
+                LogFilesEntries.AddRange(entries);
+            }
+        }
+        finally
+        {
+            _suppressAvailableTypesUpdate = wasSuppressed;
+        }
+
+        if (hasNewType)
+        {
+            UpdateAvailableTypes();
+        }
+
+        UpdateAvailableDates();
+
+        if (Settings is not null)
+        {
+            _hasHighlightsApplied |= newEntriesHighlighted;
+            NotifyHighlightsChanged();
+        }
+
+        UpdateFilteredEntryCount();
+        FilterChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task<List<LogFileEntry>> ReadAndParseAppendedEntriesAsync(string filePath, CancellationToken cancellationToken)
@@ -1027,13 +1095,22 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
             ClearRuleMatchResults();
             LogFilesEntries.Clear();
 
+            // Highlight rules are applied to each chunk before it reaches the collection, so no
+            // second pass over all entries (with a change notification per entry) is needed.
+            var highlightRules = GetActiveHighlightRules();
+            var highlightPassCountAtStart = _highlightPassCount;
+            var hasHighlights = false;
+
+            // Entries parsed but not yet added to the visible collection.
+            var pendingEntries = new List<LogFileEntry>();
+            var fastLoadMode = _appSettings.Settings.SettingsView?.FastLoadMode ?? false;
+            var loadCompleted = false;
+
             try
             {
                 var parser = GetActiveParser();
                 var maxEntries = Math.Max(1, _appSettings.Settings.SettingsView?.MaxEntriesPerList ?? int.MaxValue);
-                var fastLoadMode = _appSettings.Settings.SettingsView?.FastLoadMode ?? false;
                 var loadedEntries = 0;
-                var deferredEntries = fastLoadMode ? new List<LogFileEntry>() : null;
 
                 async Task LoadEntriesWithParserAsync(ILogParser effectiveParser)
                 {
@@ -1067,16 +1144,21 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                             }
                         }
 
-                        if (batch.Count > 0)
+                        if (highlightRules is not null && batch.Count > 0)
                         {
-                            if (fastLoadMode)
-                            {
-                                deferredEntries!.AddRange(batch);
-                            }
-                            else
-                            {
-                                LogFilesEntries.AddRange(batch);
-                            }
+                            hasHighlights |= ApplyHighlightRules(batch, highlightRules);
+                        }
+
+                        pendingEntries.AddRange(batch);
+
+                        // Progressive display commits in geometrically growing steps. Every commit
+                        // re-sorts the whole view, so committing each chunk would make loading
+                        // quadratic in the number of entries; doubling keeps it O(n log n).
+                        if (!fastLoadMode
+                            && pendingEntries.Count >= Math.Max(MinProgressiveCommitSize, LogFilesEntries.Count))
+                        {
+                            LogFilesEntries.AddRange(pendingEntries);
+                            pendingEntries.Clear();
                         }
 
                         LoadingStatus = $"Geladen: {loadedEntries:N0} Eintr�ge";
@@ -1099,10 +1181,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                     await LoadEntriesWithParserAsync(_activeParser);
                 }
 
-                if (fastLoadMode && deferredEntries is { Count: > 0 })
-                {
-                    LogFilesEntries.AddRange(deferredEntries);
-                }
+                loadCompleted = true;
 
                 foreach (var filePath in fileNames)
                 {
@@ -1124,9 +1203,42 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
                 UpdateCsvColumns();
 
-                LogFilesView.Filter = FilterByType;
-                RefreshView();
-                UpdateHighlights();
+                // Add the remaining entries and restore the filter with a single re-sort/re-filter
+                // of the view. Fast load mode discards the entries of an aborted load, the
+                // progressive mode keeps what was already read (as it did before).
+                var commitPending = pendingEntries.Count > 0 && (loadCompleted || !fastLoadMode);
+                using (LogFilesView.DeferRefresh())
+                {
+                    if (commitPending)
+                    {
+                        _suppressAvailableTypesUpdate = true;
+                        try
+                        {
+                            LogFilesEntries.AddRange(pendingEntries);
+                        }
+                        finally
+                        {
+                            _suppressAvailableTypesUpdate = false;
+                        }
+                    }
+
+                    LogFilesView.Filter = FilterByType;
+                }
+
+                UpdateFilteredEntryCount();
+                FilterChanged?.Invoke(this, EventArgs.Empty);
+
+                if (_highlightPassCount != highlightPassCountAtStart)
+                {
+                    // The rules changed while loading, so earlier chunks were matched with old rules.
+                    UpdateHighlights();
+                }
+                else if (Settings is not null)
+                {
+                    _hasHighlightsApplied = hasHighlights;
+                    NotifyHighlightsChanged();
+                }
+
                 EntriesReloaded?.Invoke(this, EventArgs.Empty);
 
                 if (LogFilesView.Filter is null)
@@ -1225,8 +1337,18 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     partial void OnSelectedTypeChanged(LogType value)
     {
         if (IsLoading) return;
-        LogFilesView.Filter = FilterByType;
-        RefreshView();
+        if (LogFilesView.Filter is null)
+        {
+            // Assigning the filter refreshes the view already; avoid a second full re-sort.
+            LogFilesView.Filter = FilterByType;
+            UpdateFilteredEntryCount();
+            FilterChanged?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            RefreshView();
+        }
+
         UpdateAvailableTypes();
     }
 
@@ -1336,7 +1458,10 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
             return;
         }
 
-        if (!Settings.ApplyHighlightRules)
+        _highlightPassCount++;
+
+        var activeRules = GetActiveHighlightRules();
+        if (activeRules is null)
         {
             if (!_hasHighlightsApplied)
             {
@@ -1350,49 +1475,63 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
             }
 
             _hasHighlightsApplied = false;
-            HighlightsUpdated?.Invoke(this, EventArgs.Empty);
+            NotifyHighlightsChanged();
             return;
+        }
+
+        _hasHighlightsApplied = ApplyHighlightRules(LogFilesEntries, activeRules);
+        NotifyHighlightsChanged();
+    }
+
+    /// <summary>
+    /// Returns the enabled highlight rules of the selected profile, or null when highlighting is
+    /// switched off or no rule is active.
+    /// </summary>
+    private HighlightRule[]? GetActiveHighlightRules()
+    {
+        if (Settings is not { ApplyHighlightRules: true })
+        {
+            return null;
         }
 
         var activeRules = SelectedHighlightRuleProfile?.Rules
             .Where(rule => rule.IsEnabled && !string.IsNullOrWhiteSpace(rule.SearchText))
-            .ToArray()
-            ?? [];
+            .ToArray();
 
-        if (activeRules.Length == 0)
-        {
-            if (!_hasHighlightsApplied)
-            {
-                return;
-            }
+        return activeRules is { Length: > 0 } ? activeRules : null;
+    }
 
-            foreach (var entry in LogFilesEntries)
-            {
-                entry.HighlightColor = null;
-                entry.MatchedHighlightRule = null;
-            }
-
-            _hasHighlightsApplied = false;
-            HighlightsUpdated?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
+    /// <summary>
+    /// Sets the highlight color of each entry from the first matching rule.
+    /// Returns true when at least one entry got a highlight color.
+    /// </summary>
+    private static bool ApplyHighlightRules(IEnumerable<LogFileEntry> entries, HighlightRule[] rules)
+    {
         var hasHighlights = false;
 
-        foreach (var entry in LogFilesEntries)
+        foreach (var entry in entries)
         {
-            var matchedRule = activeRules.FirstOrDefault(rule =>
-                entry.Text.Contains(rule.SearchText, StringComparison.OrdinalIgnoreCase));
+            HighlightRule? matchedRule = null;
+            foreach (var rule in rules)
+            {
+                if (entry.Text.Contains(rule.SearchText, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedRule = rule;
+                    break;
+                }
+            }
 
             entry.HighlightColor = matchedRule?.Color;
             entry.MatchedHighlightRule = matchedRule?.SearchText;
-            if (entry.HighlightColor is not null)
-            {
-                hasHighlights = true;
-            }
+            hasHighlights |= entry.HighlightColor is not null;
         }
 
-        _hasHighlightsApplied = hasHighlights;
+        return hasHighlights;
+    }
+
+    private void NotifyHighlightsChanged()
+    {
+        HighlightsVersion++;
         HighlightsUpdated?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1408,11 +1547,9 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
             .ThenBy(entry => entry.LineNumber)
             .ToList();
 
-        RuleMatchResults.Clear();
-        foreach (var entry in ruleMatches)
-        {
-            RuleMatchResults.Add(entry);
-        }
+        // One Reset instead of a Remove/Add notification per match: the grouped view bound to
+        // this collection would otherwise regroup on every single Add.
+        RuleMatchResults.ReplaceAll(ruleMatches);
     }
 
     public void ClearRuleMatchResults()
@@ -1429,7 +1566,9 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
     private void UpdateFilteredEntryCount()
     {
-        FilteredEntryCount = LogFilesView.OfType<object>().Count();
+        FilteredEntryCount = LogFilesView is CollectionView collectionView
+            ? collectionView.Count
+            : LogFilesView.OfType<object>().Count();
     }
 
     private bool FilterByType(object obj)
