@@ -5,11 +5,8 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.ExceptionServices;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Threading;
 using LogAlyzer.Models;
 using LogAlyzer.Services;
 using LogAlyzer.ViewModels;
@@ -173,41 +170,7 @@ namespace LogAlyzer.Tests
             File.WriteAllText(path, builder.ToString());
         }
 
-        /// <summary>
-        /// Runs an async test body on an STA thread with a running dispatcher, so that awaits
-        /// resume on the thread that owns the collection view, as they do in the application.
-        /// </summary>
-        private static void RunOnDispatcher(Func<Task> body)
-        {
-            StaTestHelper.Run(() =>
-            {
-                var dispatcher = Dispatcher.CurrentDispatcher;
-                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
-                var frame = new DispatcherFrame();
-                ExceptionDispatchInfo? failure = null;
-
-                async Task RunBodyAsync()
-                {
-                    try
-                    {
-                        await body();
-                    }
-                    catch (Exception ex)
-                    {
-                        failure = ExceptionDispatchInfo.Capture(ex);
-                    }
-                    finally
-                    {
-                        frame.Continue = false;
-                    }
-                }
-
-                _ = RunBodyAsync();
-                Dispatcher.PushFrame(frame);
-                dispatcher.InvokeShutdown();
-                failure?.Throw();
-            });
-        }
+        private static void RunOnDispatcher(Func<Task> body) => StaTestHelper.RunOnDispatcher(body);
 
         private static string CreateTempDir(string name)
         {
