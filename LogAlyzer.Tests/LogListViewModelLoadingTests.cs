@@ -129,6 +129,111 @@ namespace LogAlyzer.Tests
             });
         }
 
+        /// <summary>
+        /// A load reads the files itself and records how far it read when it is done. An
+        /// auto-reload pass that runs during the load would read the same lines again and add
+        /// every entry twice, so it has to leave the change for after the load.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void AutoReloadPass_WhileLoading_WaitsUntilTheLoadIsDone(bool fastLoadMode)
+        {
+            RunOnDispatcher(async () =>
+            {
+                var temp = CreateTempDir("reload_while_loading_" + fastLoadMode);
+                try
+                {
+                    var (vm, _) = CreateViewModel(temp, fastLoadMode);
+                    var logPath = Path.Combine(temp, "test.log");
+                    WriteLog(logPath, LineCount);
+
+                    // A change reported shortly before the load: its debounce timer fires while
+                    // the first chunks are being loaded.
+                    var reloadedWhileLoading = false;
+                    vm.PropertyChanged += (_, e) =>
+                    {
+                        if (reloadedWhileLoading
+                            || e.PropertyName != nameof(LogListViewModel.LoadingStatus)
+                            || !vm.IsLoading
+                            || vm.LoadingStatus is not string status
+                            || !status.StartsWith("Geladen", StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+
+                        reloadedWhileLoading = true;
+                        AddPendingFileChange(vm, logPath);
+                        RunAutoReloadPass(vm);
+                    };
+
+                    await vm.LoadFilesFromExternalAsync([logPath]);
+                    await WaitForAutoReloadPassAsync(vm);
+
+                    Assert.True(reloadedWhileLoading);
+                    Assert.Equal(Enumerable.Range(1, LineCount), vm.LogFilesEntries.Select(entry => entry.LineNumber));
+                    Assert.Contains(logPath, GetPendingFileChanges(vm));
+
+                    // The pass after the load starts where the load stopped reading.
+                    RunAutoReloadPass(vm);
+                    await WaitForAutoReloadPassAsync(vm);
+                    Assert.Equal(LineCount, vm.LogFilesEntries.Count);
+                    Assert.Empty(GetPendingFileChanges(vm));
+
+                    File.AppendAllText(logPath, LogLines(LineCount, 1));
+                    AddPendingFileChange(vm, logPath);
+                    RunAutoReloadPass(vm);
+                    await WaitForAutoReloadPassAsync(vm);
+
+                    Assert.Equal(LineCount + 1, vm.LogFilesEntries.Count);
+                    Assert.Equal(LineCount + 1, vm.LogFilesEntries[^1].LineNumber);
+                    Assert.Contains($"message {LineCount}", vm.LogFilesEntries[^1].Text);
+                }
+                finally
+                {
+                    DeleteTempDir(temp);
+                }
+            });
+        }
+
+        /// <summary>
+        /// The other way round: a load that starts while an auto-reload pass reads the file has to
+        /// wait for the pass. Otherwise the pass adds what it read to the list the load fills, and
+        /// the load reads those lines as well.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Load_WhileAnAutoReloadPassRuns_WaitsForThePass(bool fastLoadMode)
+        {
+            const int AppendedLineCount = 1000;
+            RunOnDispatcher(async () =>
+            {
+                var temp = CreateTempDir("load_while_reloading_" + fastLoadMode);
+                try
+                {
+                    var (vm, _) = CreateViewModel(temp, fastLoadMode);
+                    var logPath = Path.Combine(temp, "test.log");
+                    WriteLog(logPath, LineCount);
+                    await vm.LoadFilesFromExternalAsync([logPath]);
+
+                    File.AppendAllText(logPath, LogLines(LineCount, AppendedLineCount));
+                    AddPendingFileChange(vm, logPath);
+                    RunAutoReloadPass(vm);
+                    await vm.LoadFilesFromExternalAsync([logPath]);
+                    await WaitForAutoReloadPassAsync(vm);
+
+                    Assert.Equal(
+                        Enumerable.Range(1, LineCount + AppendedLineCount),
+                        vm.LogFilesEntries.Select(entry => entry.LineNumber));
+                }
+                finally
+                {
+                    DeleteTempDir(temp);
+                }
+            });
+        }
+
         [Theory]
         [InlineData(3)]
         [InlineData(1500)]
@@ -212,11 +317,13 @@ namespace LogAlyzer.Tests
             return (vm, settingsVm);
         }
 
-        private static void WriteLog(string path, int lineCount)
+        private static void WriteLog(string path, int lineCount) => File.WriteAllText(path, LogLines(0, lineCount));
+
+        private static string LogLines(int firstLine, int lineCount)
         {
             var start = new DateTime(2026, 12, 1, 8, 0, 0);
             var builder = new StringBuilder();
-            for (var i = 0; i < lineCount; i++)
+            for (var i = firstLine; i < firstLine + lineCount; i++)
             {
                 var text = i % 10 == 0 ? $"message {i} with needle" : $"message {i}";
                 builder.Append(start.AddMilliseconds(i * 7L).ToString("dd.MM.yyyy HH:mm:ss.fff"))
@@ -225,7 +332,42 @@ namespace LogAlyzer.Tests
                     .Append('\n');
             }
 
-            File.WriteAllText(path, builder.ToString());
+            return builder.ToString();
+        }
+
+        private static HashSet<string> GetPendingFileChanges(LogListViewModel vm) =>
+            (HashSet<string>)typeof(LogListViewModel)
+                .GetField("_pendingFileChanges", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(vm)!;
+
+        // What the file watcher does when a loaded file changes.
+        private static void AddPendingFileChange(LogListViewModel vm, string path)
+        {
+            var changeSync = typeof(LogListViewModel)
+                .GetField("_changeSync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(vm)!;
+            lock (changeSync)
+            {
+                GetPendingFileChanges(vm).Add(path);
+            }
+        }
+
+        // What the auto-reload debounce timer does when it fires.
+        private static void RunAutoReloadPass(LogListViewModel vm) =>
+            typeof(LogListViewModel)
+                .GetMethod("DebounceTimer_Tick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(vm, [null, EventArgs.Empty]);
+
+        private static async Task WaitForAutoReloadPassAsync(LogListViewModel vm)
+        {
+            var isProcessing = typeof(LogListViewModel)
+                .GetField("_isProcessingAutoReload", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while ((int)isProcessing.GetValue(vm)! != 0)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "The auto-reload pass did not finish.");
+                await Task.Delay(10, TestContext.Current.CancellationToken);
+            }
         }
 
         private static void RunOnDispatcher(Func<Task> body) => StaTestHelper.RunOnDispatcher(body);
