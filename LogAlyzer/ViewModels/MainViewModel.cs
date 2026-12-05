@@ -36,7 +36,7 @@ public partial class MainViewModel : ObservableObject
     private string _globalSearchText = string.Empty;
 
     public ObservableCollection<LogFileEntry> SearchResults { get; } = [];
-    public ObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
+    public Collections.RangeObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
 
     [ObservableProperty]
     private LogFileEntry? _selectedSearchResult;
@@ -231,9 +231,8 @@ public partial class MainViewModel : ObservableObject
             FilterToDate = FilterToDate
         };
         ApplyExplorerRootFolder(vm);
+        // Lists_CollectionChanged subscribes to the new list and refreshes the chart.
         Lists.Add(vm);
-        SubscribeToList(vm);
-        RefreshChart();
     }
 
     partial void OnSelectedProfileChanged(ParserProfile? value)
@@ -283,6 +282,13 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedRuleMatchResultChanged(LogFileEntry? value)
     {
+        // Every list has its own rule match tab, which can only select a match of its own list.
+        var owner = value is null ? null : Lists.FirstOrDefault(list => list.RuleMatchResults.Contains(value));
+        foreach (var list in Lists)
+        {
+            list.SelectedRuleMatchResult = ReferenceEquals(list, owner) ? value : null;
+        }
+
         if (value is null || ReferenceEquals(SelectedEntryGlobal, value))
         {
             return;
@@ -379,6 +385,7 @@ public partial class MainViewModel : ObservableObject
         vm.HighlightsUpdated += OnHighlightsUpdated;
         vm.FilterChanged += OnListFilterChanged;
         vm.EntrySelected += OnEntrySelected;
+        vm.RuleMatchSelectionChanged += OnListRuleMatchSelectionChanged;
         vm.TypesChanged += OnListTypesChanged;
         vm.OpenSettingsRequested += OnOpenSettingsRequested;
         vm.SetGlobalSearchText = text => GlobalSearchText = text;
@@ -401,6 +408,8 @@ public partial class MainViewModel : ObservableObject
         vm.HighlightsUpdated -= OnHighlightsUpdated;
         vm.FilterChanged -= OnListFilterChanged;
         vm.EntrySelected -= OnEntrySelected;
+        vm.RuleMatchSelectionChanged -= OnListRuleMatchSelectionChanged;
+        vm.TypesChanged -= OnListTypesChanged;
         vm.OpenSettingsRequested -= OnOpenSettingsRequested;
         vm.SetGlobalSearchText = null;
         if (_patternSavedHandlers.Remove(vm, out var patternSavedHandler))
@@ -420,12 +429,37 @@ public partial class MainViewModel : ObservableObject
 
     private async void EntriesReloaded(object? sender, EventArgs e)
     {
+        if (!await RematchPatternsAsync())
+        {
+            return;
+        }
+
+        RefreshChart();
+        ScheduleSearchResultsRefresh(immediate: true);
+        RefreshRuleMatchResults();
+    }
+
+    /// <summary>
+    /// Matches all entries of all lists against the log patterns again, for the pattern match
+    /// panel. Returns false if a newer reload cancelled the pass.
+    /// </summary>
+    private async Task<bool> RematchPatternsAsync()
+    {
         var currentReloadCancellation = ReplaceCancellationTokenSource(ref _entriesReloadCancellation);
 
         PatternMatchPanelVM?.ResetMatches();
 
         try
         {
+            // The matches only reach the panel, through LogPatternService.PatternMatched, which
+            // nothing subscribes to while the panel is off. The pass over all entries runs on
+            // every auto-reload tick, so skip it then, as loading does.
+            var patternService = App.PatternService;
+            if (patternService is null || PatternMatchPanelVM?.IsActive != true)
+            {
+                return true;
+            }
+
             var entries = Lists
                 .SelectMany(list => list.LogFilesEntries)
                 .ToList();
@@ -435,13 +469,15 @@ public partial class MainViewModel : ObservableObject
                 foreach (var entry in entries)
                 {
                     currentReloadCancellation.Token.ThrowIfCancellationRequested();
-                    App.PatternService?.MatchLine(entry);
+                    patternService.MatchLine(entry);
                 }
             }, currentReloadCancellation.Token);
+
+            return true;
         }
         catch (OperationCanceledException)
         {
-            return;
+            return false;
         }
         finally
         {
@@ -452,16 +488,33 @@ public partial class MainViewModel : ObservableObject
 
             currentReloadCancellation.Dispose();
         }
-
-        RefreshChart();
-        ScheduleSearchResultsRefresh(immediate: true);
-        RefreshRuleMatchResults();
     }
 
     private void OnEntriesReloading(object? sender, EventArgs e)
     {
-        RuleMatchResults.Clear();
-        SelectedRuleMatchResult = null;
+        // The reloading list clears its matches next, and with them its match selection, which
+        // clears the selected rule match if it was one of them. The other lists keep theirs.
+        if (sender is not LogListViewModel list || list.RuleMatchResults.Count == 0)
+        {
+            return;
+        }
+
+        var reloadingMatches = list.RuleMatchResults.ToHashSet();
+        RuleMatchResults.ReplaceAll(RuleMatchResults.Where(entry => !reloadingMatches.Contains(entry)));
+    }
+
+    private void OnListRuleMatchSelectionChanged(object? sender, RuleMatchSelectionChangedEventArgs e)
+    {
+        if (e.Current is not null)
+        {
+            SelectedRuleMatchResult = e.Current;
+        }
+        else if (ReferenceEquals(SelectedRuleMatchResult, e.Previous))
+        {
+            // The selected match is gone from its list. A list that drops its selection because
+            // another list's match was selected leaves that selection alone.
+            SelectedRuleMatchResult = null;
+        }
     }
 
     private void OnHighlightsUpdated(object? sender, EventArgs e)
@@ -494,13 +547,11 @@ public partial class MainViewModel : ObservableObject
             .ThenBy(entry => entry.LineNumber)
             .ToList();
 
-        RuleMatchResults.Clear();
-        foreach (var entry in ruleMatches)
-        {
-            RuleMatchResults.Add(entry);
-        }
+        // Single Reset notification instead of one per match (the bound view is grouped).
+        RuleMatchResults.ReplaceAll(ruleMatches);
 
-        if (RuleMatchResults.Count == 0)
+        // The lists drop selected matches that are gone; this also catches one of a removed list.
+        if (SelectedRuleMatchResult is not null && !ruleMatches.Contains(SelectedRuleMatchResult))
         {
             SelectedRuleMatchResult = null;
         }
