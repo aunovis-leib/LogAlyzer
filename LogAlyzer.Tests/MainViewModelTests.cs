@@ -4,6 +4,7 @@ using LogAlyzer.ViewModels;
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -564,6 +565,47 @@ namespace LogAlyzer.Tests
 
                 Assert.Equal(typeToShow, vm.ChartVM.TypeToShow);
                 Assert.Null(vm.SelectedEntryGlobal);
+            });
+        }
+
+        /// <summary>
+        /// Pattern matches only feed the pattern match panel. With the panel off, a reload must not
+        /// match all entries of all lists again: auto-reload does that on every tick.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Reloading_MatchesThePatterns_OnlyWhileThePatternPanelIsOn(bool showPatternMatchPanel)
+        {
+            StaTestHelper.RunOnDispatcher(async () =>
+            {
+                var patternService = new LogPatternService(CreateTempDir("main_pattern_panel_patterns"));
+                await patternService.SavePatternAsync(new LogPattern { Id = "timeout", Name = "Timeout", RegexPattern = "timeout" });
+                var matches = 0;
+                patternService.PatternMatched += (_, _) => Interlocked.Increment(ref matches);
+
+                var previousPatternService = App.PatternService;
+                App.PatternService = patternService;
+                try
+                {
+                    AppSettingsManager.Initialize(CreateTempDir("main_pattern_panel"));
+                    var vm = new MainViewModel(AppSettingsManager.Instance);
+                    vm.SettingsVM!.ShowPatternMatchPanel = showPatternMatchPanel;
+
+                    var logPath = Path.Combine(CreateTempDir("main_pattern_panel_files"), "app.log");
+                    File.WriteAllText(logPath, "01.01.2024 10:00:00.000 | ERROR | timeout in loaded log\n");
+                    vm.GlobalSearchText = "loaded";
+
+                    await vm.Lists[0].LoadFilesFromExternalAsync([logPath]);
+                    // The search results are refreshed after the pattern pass.
+                    await WaitUntilAsync(() => vm.SearchResults.Count == 1);
+
+                    Assert.Equal(showPatternMatchPanel, Volatile.Read(ref matches) > 0);
+                }
+                finally
+                {
+                    App.PatternService = previousPatternService;
+                }
             });
         }
 

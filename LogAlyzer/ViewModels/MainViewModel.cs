@@ -429,12 +429,37 @@ public partial class MainViewModel : ObservableObject
 
     private async void EntriesReloaded(object? sender, EventArgs e)
     {
+        if (!await RematchPatternsAsync())
+        {
+            return;
+        }
+
+        RefreshChart();
+        ScheduleSearchResultsRefresh(immediate: true);
+        RefreshRuleMatchResults();
+    }
+
+    /// <summary>
+    /// Matches all entries of all lists against the log patterns again, for the pattern match
+    /// panel. Returns false if a newer reload cancelled the pass.
+    /// </summary>
+    private async Task<bool> RematchPatternsAsync()
+    {
         var currentReloadCancellation = ReplaceCancellationTokenSource(ref _entriesReloadCancellation);
 
         PatternMatchPanelVM?.ResetMatches();
 
         try
         {
+            // The matches only reach the panel, through LogPatternService.PatternMatched, which
+            // nothing subscribes to while the panel is off. The pass over all entries runs on
+            // every auto-reload tick, so skip it then, as loading does.
+            var patternService = App.PatternService;
+            if (patternService is null || PatternMatchPanelVM?.IsActive != true)
+            {
+                return true;
+            }
+
             var entries = Lists
                 .SelectMany(list => list.LogFilesEntries)
                 .ToList();
@@ -444,13 +469,15 @@ public partial class MainViewModel : ObservableObject
                 foreach (var entry in entries)
                 {
                     currentReloadCancellation.Token.ThrowIfCancellationRequested();
-                    App.PatternService?.MatchLine(entry);
+                    patternService.MatchLine(entry);
                 }
             }, currentReloadCancellation.Token);
+
+            return true;
         }
         catch (OperationCanceledException)
         {
-            return;
+            return false;
         }
         finally
         {
@@ -461,10 +488,6 @@ public partial class MainViewModel : ObservableObject
 
             currentReloadCancellation.Dispose();
         }
-
-        RefreshChart();
-        ScheduleSearchResultsRefresh(immediate: true);
-        RefreshRuleMatchResults();
     }
 
     private void OnEntriesReloading(object? sender, EventArgs e)
