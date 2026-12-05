@@ -20,7 +20,12 @@ namespace LogAlyzer
         private static PluginManager? _pluginManager;
         private static ILogger<App> Logger => AppServices.CreateLogger<App>();
 
-        public static LogPatternService? PatternService => _patternService;
+        public static LogPatternService? PatternService
+        {
+            get => _patternService;
+            // For tests: the application sets it on startup.
+            internal set => _patternService = value;
+        }
         public static PluginManager? PluginManager => _pluginManager;
 
         protected override void OnStartup(StartupEventArgs e)
