@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.IO.Pipes;
 using System.Globalization;
+using LogAlyzer.McpServer;
 using LogAlyzer.Models;
 using LogAlyzer.Services;
 using LogAlyzer.Services.Parsing;
@@ -12,15 +13,13 @@ var jsonOptions = new JsonSerializerOptions
     PropertyNamingPolicy = JsonNamingPolicy.CamelCase
 };
 
-var input = Console.OpenStandardInput();
-var output = Console.OpenStandardOutput();
-using var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true)
-{
-    NewLine = "\r\n"
-};
+var reader = new McpMessageReader(Console.OpenStandardInput());
+var writer = new McpMessageWriter(Console.OpenStandardOutput());
 
-while (TryReadMessage(input, out var payload))
+while (reader.TryReadMessage(out var payload))
 {
+    writer.Framing = reader.Framing;
+
     JsonNode? message;
     try
     {
@@ -324,7 +323,7 @@ while (TryReadMessage(input, out var payload))
 
 return;
 
-static async Task HandleToolCallAsync(StreamWriter writer, JsonObject message, JsonNode id, JsonSerializerOptions jsonOptions)
+static async Task HandleToolCallAsync(McpMessageWriter writer, JsonObject message, JsonNode id, JsonSerializerOptions jsonOptions)
 {
     var paramsObject = message["params"] as JsonObject;
     var toolName = paramsObject?["name"]?.GetValue<string>();
@@ -393,7 +392,7 @@ static object ListParserProfiles()
     };
 }
 
-static async Task GetParsedLogLinesAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task GetParsedLogLinesAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     var filePath = arguments?["filePath"]?.GetValue<string>();
     if (string.IsNullOrWhiteSpace(filePath))
@@ -477,7 +476,7 @@ static async Task GetParsedLogLinesAsync(StreamWriter writer, JsonNode id, JsonO
     WriteToolResult(writer, id, result, jsonOptions);
 }
 
-static void WriteToolResult(StreamWriter writer, JsonNode id, object result, JsonSerializerOptions jsonOptions)
+static void WriteToolResult(McpMessageWriter writer, JsonNode id, object result, JsonSerializerOptions jsonOptions)
 {
     WriteResult(writer, id, new
     {
@@ -493,7 +492,7 @@ static void WriteToolResult(StreamWriter writer, JsonNode id, object result, Jso
     }, jsonOptions);
 }
 
-static async Task GetLiveLoadedLogLinesAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task GetLiveLoadedLogLinesAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     var maxEntriesPerList = 500;
     var maxTotalEntries = 5000;
@@ -532,7 +531,7 @@ static async Task GetLiveLoadedLogLinesAsync(StreamWriter writer, JsonNode id, J
     HandleLivePipeResponse(writer, id, response, jsonOptions);
 }
 
-static async Task LoadLiveFilesAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task LoadLiveFilesAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     if (arguments?["listIndex"] is not JsonNode listIndexNode || !int.TryParse(listIndexNode.ToString(), out var listIndex))
     {
@@ -569,7 +568,7 @@ static async Task LoadLiveFilesAsync(StreamWriter writer, JsonNode id, JsonObjec
     HandleLivePipeResponse(writer, id, response, jsonOptions);
 }
 
-static async Task GetLiveOpenFilesAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task GetLiveOpenFilesAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     var pipeName = GetPipeName(arguments);
     var response = await SendLivePipeRequestAsync(new
@@ -580,7 +579,7 @@ static async Task GetLiveOpenFilesAsync(StreamWriter writer, JsonNode id, JsonOb
     HandleLivePipeResponse(writer, id, response, jsonOptions);
 }
 
-static async Task GetLiveSelectedEntryAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task GetLiveSelectedEntryAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     var pipeName = GetPipeName(arguments);
     var response = await SendLivePipeRequestAsync(new
@@ -591,7 +590,7 @@ static async Task GetLiveSelectedEntryAsync(StreamWriter writer, JsonNode id, Js
     HandleLivePipeResponse(writer, id, response, jsonOptions);
 }
 
-static async Task SelectLiveEntryAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task SelectLiveEntryAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     if (arguments?["listIndex"] is not JsonNode listIndexNode || !int.TryParse(listIndexNode.ToString(), out var listIndex))
     {
@@ -616,7 +615,7 @@ static async Task SelectLiveEntryAsync(StreamWriter writer, JsonNode id, JsonObj
     HandleLivePipeResponse(writer, id, response, jsonOptions);
 }
 
-static async Task SetLiveFilterTextAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task SetLiveFilterTextAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     if (arguments?["listIndex"] is not JsonNode listIndexNode || !int.TryParse(listIndexNode.ToString(), out var listIndex))
     {
@@ -643,7 +642,7 @@ static async Task SetLiveFilterTextAsync(StreamWriter writer, JsonNode id, JsonO
     HandleLivePipeResponse(writer, id, response, jsonOptions);
 }
 
-static async Task SetLiveTimeFilterAsync(StreamWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+static async Task SetLiveTimeFilterAsync(McpMessageWriter writer, JsonNode id, JsonObject? arguments, JsonSerializerOptions jsonOptions)
 {
     if (arguments?["listIndex"] is not JsonNode listIndexNode || !int.TryParse(listIndexNode.ToString(), out var listIndex))
     {
@@ -786,7 +785,7 @@ static async Task<JsonObject?> SendLivePipeRequestAsync(object request, string p
     }
 }
 
-static void HandleLivePipeResponse(StreamWriter writer, JsonNode id, JsonObject? responseObject, JsonSerializerOptions jsonOptions)
+static void HandleLivePipeResponse(McpMessageWriter writer, JsonNode id, JsonObject? responseObject, JsonSerializerOptions jsonOptions)
 {
     if (responseObject is null)
     {
@@ -820,81 +819,7 @@ static string GetPipeName(JsonObject? arguments)
     return pipeName;
 }
 
-static bool TryReadMessage(Stream input, out string payload)
-{
-    payload = string.Empty;
-    var contentLength = 0;
-
-    while (true)
-    {
-        var line = ReadHeaderLine(input);
-        if (line is null)
-        {
-            return false;
-        }
-
-        if (line.Length == 0)
-        {
-            break;
-        }
-
-        const string header = "Content-Length:";
-        if (line.StartsWith(header, StringComparison.OrdinalIgnoreCase))
-        {
-            var value = line[header.Length..].Trim();
-            if (!int.TryParse(value, out contentLength) || contentLength <= 0)
-            {
-                return false;
-            }
-        }
-    }
-
-    if (contentLength <= 0)
-    {
-        return false;
-    }
-
-    var buffer = new byte[contentLength];
-    var totalRead = 0;
-    while (totalRead < contentLength)
-    {
-        var read = input.Read(buffer, totalRead, contentLength - totalRead);
-        if (read == 0)
-        {
-            return false;
-        }
-
-        totalRead += read;
-    }
-
-    payload = Encoding.UTF8.GetString(buffer);
-    return true;
-}
-
-static string? ReadHeaderLine(Stream input)
-{
-    var bytes = new List<byte>();
-
-    while (true)
-    {
-        var value = input.ReadByte();
-        if (value < 0)
-        {
-            return bytes.Count == 0 ? null : Encoding.ASCII.GetString(bytes.ToArray()).TrimEnd('\r');
-        }
-
-        if (value == '\n')
-        {
-            break;
-        }
-
-        bytes.Add((byte)value);
-    }
-
-    return Encoding.ASCII.GetString(bytes.ToArray()).TrimEnd('\r');
-}
-
-static void WriteResult(StreamWriter writer, JsonNode id, object result, JsonSerializerOptions jsonOptions)
+static void WriteResult(McpMessageWriter writer, JsonNode id, object result, JsonSerializerOptions jsonOptions)
 {
     var response = new
     {
@@ -903,10 +828,10 @@ static void WriteResult(StreamWriter writer, JsonNode id, object result, JsonSer
         result
     };
 
-    WriteMessage(writer, JsonSerializer.Serialize(response, jsonOptions));
+    writer.WriteMessage(JsonSerializer.Serialize(response, jsonOptions));
 }
 
-static void WriteError(StreamWriter writer, JsonNode id, int code, string message, JsonSerializerOptions jsonOptions)
+static void WriteError(McpMessageWriter writer, JsonNode id, int code, string message, JsonSerializerOptions jsonOptions)
 {
     var response = new
     {
@@ -919,13 +844,5 @@ static void WriteError(StreamWriter writer, JsonNode id, int code, string messag
         }
     };
 
-    WriteMessage(writer, JsonSerializer.Serialize(response, jsonOptions));
-}
-
-static void WriteMessage(StreamWriter writer, string json)
-{
-    var contentBytes = Encoding.UTF8.GetByteCount(json);
-    writer.Write($"Content-Length: {contentBytes}\r\n\r\n");
-    writer.Write(json);
-    writer.Flush();
+    writer.WriteMessage(JsonSerializer.Serialize(response, jsonOptions));
 }
