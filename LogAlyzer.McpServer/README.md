@@ -105,6 +105,9 @@ dotnet run --project LogAlyzer.McpServer/LogAlyzer.McpServer.csproj
 ```
 
 The process is intended to be launched by an MCP client, not manually typed against.
+It reads one JSON-RPC message per line, as the MCP `stdio` transport specifies, and replies
+the same way. A message with a `Content-Length` header in front is still read, and its reply
+gets such a header too.
 
 ## Live integration note
 
