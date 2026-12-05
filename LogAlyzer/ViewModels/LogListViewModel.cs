@@ -112,7 +112,18 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
     public event EventHandler? EntriesReloaded;
     public event EventHandler? EntriesReloading;
+
+    /// <summary>
+    /// Raised when the highlight colors of the entries change. Loading and auto-reload color the
+    /// entries they add beforehand and report them with <see cref="FilterChanged"/> alone, so
+    /// that the rule matches are rebuilt once.
+    /// </summary>
     public event EventHandler? HighlightsUpdated;
+
+    /// <summary>
+    /// Raised when the entries the view shows may have changed: a filter change, a load or an
+    /// auto-reload append.
+    /// </summary>
     public event EventHandler? FilterChanged;
     public event EventHandler<LogFileEntry?>? EntrySelected;
     public event EventHandler<RuleMatchSelectionChangedEventArgs>? RuleMatchSelectionChanged;
@@ -924,8 +935,10 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
         if (Settings is not null)
         {
+            // The new entries were colored before they were added, and FilterChanged below reports
+            // them. HighlightsUpdated would rebuild the rule matches a second time.
             _hasHighlightsApplied |= newEntriesHighlighted;
-            NotifyHighlightsChanged();
+            HighlightsVersion++;
         }
 
         UpdateFilteredEntryCount();
@@ -1281,8 +1294,10 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                 }
                 else if (Settings is not null)
                 {
+                    // The chunks were colored before they were added, and FilterChanged above
+                    // reported them. HighlightsUpdated would rebuild the rule matches a second time.
                     _hasHighlightsApplied = hasHighlights;
-                    NotifyHighlightsChanged();
+                    HighlightsVersion++;
                 }
 
                 EntriesReloaded?.Invoke(this, EventArgs.Empty);

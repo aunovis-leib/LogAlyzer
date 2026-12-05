@@ -2,8 +2,10 @@ using LogAlyzer.Models;
 using LogAlyzer.Services;
 using LogAlyzer.ViewModels;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -517,6 +519,40 @@ namespace LogAlyzer.Tests
         }
 
         /// <summary>
+        /// A rebuild of the rule matches reads every entry of a list, and auto-reload appends to a
+        /// list several times a second. A pass must rebuild them once, and only for that list.
+        /// </summary>
+        [Fact]
+        public void AutoReloadPass_RebuildsTheRuleMatchesOnce_OnlyForTheListThatChanged()
+        {
+            StaTestHelper.RunOnDispatcher(async () =>
+            {
+                var (vm, firstList, secondList, _, _) = CreateTwoListsWithRuleMatches("main_rule_matches_auto_reload");
+                var logPath = Path.Combine(CreateTempDir("main_rule_matches_auto_reload_files"), "first.log");
+                File.WriteAllText(logPath, "01.01.2024 10:00:00.000 | ERROR | timeout in loaded log\n");
+                await firstList.LoadFilesFromExternalAsync([logPath]);
+                Assert.Single(firstList.RuleMatchResults);
+
+                var firstListRebuilds = 0;
+                var secondListRebuilds = 0;
+                var mergedRebuilds = 0;
+                firstList.RuleMatchResults.CollectionChanged += (_, _) => firstListRebuilds++;
+                secondList.RuleMatchResults.CollectionChanged += (_, _) => secondListRebuilds++;
+                vm.RuleMatchResults.CollectionChanged += (_, _) => mergedRebuilds++;
+
+                File.AppendAllText(logPath, "01.01.2024 10:00:01.000 | ERROR | timeout in appended line\n");
+                RunAutoReloadPass(firstList, logPath);
+                await WaitUntilAsync(() => firstList.LogFilesEntries.Count == 2 && !IsAutoReloadPassRunning(firstList));
+
+                Assert.Equal(2, firstList.RuleMatchResults.Count);
+                Assert.Equal(3, vm.RuleMatchResults.Count);
+                Assert.Equal(1, firstListRebuilds);
+                Assert.Equal(0, secondListRebuilds);
+                Assert.Equal(1, mergedRebuilds);
+            });
+        }
+
+        /// <summary>
         /// A list added with the plus button must be subscribed once, like the first list.
         /// Subscribed twice, every event of the list ran its handler twice.
         /// </summary>
@@ -644,6 +680,30 @@ namespace LogAlyzer.Tests
             Assert.Contains(secondMatch, secondList.RuleMatchResults);
             return (vm, firstList, secondList, firstMatch, secondMatch);
         }
+
+        // What the auto-reload debounce timer does when the file watcher reported a change of the file.
+        private static void RunAutoReloadPass(LogListViewModel list, string path)
+        {
+            var changeSync = typeof(LogListViewModel)
+                .GetField("_changeSync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(list)!;
+            var pendingFileChanges = (HashSet<string>)typeof(LogListViewModel)
+                .GetField("_pendingFileChanges", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(list)!;
+            lock (changeSync)
+            {
+                pendingFileChanges.Add(path);
+            }
+
+            typeof(LogListViewModel)
+                .GetMethod("DebounceTimer_Tick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(list, [null, EventArgs.Empty]);
+        }
+
+        private static bool IsAutoReloadPassRunning(LogListViewModel list) =>
+            (int)typeof(LogListViewModel)
+                .GetField("_isProcessingAutoReload", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(list)! != 0;
 
         // "Keine" in the highlight profile box of a list.
         private static LogListViewModel.HighlightRuleProfileOption NoHighlightRuleProfile(LogListViewModel list) =>
