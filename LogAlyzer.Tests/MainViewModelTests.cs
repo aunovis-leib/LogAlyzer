@@ -421,5 +421,149 @@ namespace LogAlyzer.Tests
                 Assert.Contains(matchingEntry, vm.RuleMatchResults);
             });
         }
+
+        /// <summary>
+        /// Every log list has its own rule match tab. A match that disappears from one list must
+        /// not clear the match the user selected in another list.
+        /// </summary>
+        [Fact]
+        public void RuleMatchSelection_IsKept_WhenAMatchDisappearsInAnotherList()
+        {
+            StaTestHelper.Run(() =>
+            {
+                var (vm, firstList, secondList, firstMatch, secondMatch) = CreateTwoListsWithRuleMatches("main_rule_match_selection_other_list");
+
+                // What clicking a match in the rule match tab of a list does.
+                secondList.SelectedRuleMatchResult = secondMatch;
+                firstList.SelectedRuleMatchResult = firstMatch;
+
+                Assert.Same(firstMatch, vm.SelectedRuleMatchResult);
+                Assert.Same(firstMatch, firstList.SelectedRuleMatchResult);
+                Assert.Null(secondList.SelectedRuleMatchResult);
+
+                secondList.SelectedHighlightRuleProfileOption = NoHighlightRuleProfile(secondList);
+
+                Assert.DoesNotContain(secondMatch, secondList.RuleMatchResults);
+                Assert.Same(firstMatch, firstList.SelectedRuleMatchResult);
+                Assert.Same(firstMatch, vm.SelectedRuleMatchResult);
+            });
+        }
+
+        [Fact]
+        public void RuleMatchSelection_IsCleared_WhenTheSelectedMatchDisappears()
+        {
+            StaTestHelper.Run(() =>
+            {
+                var (vm, firstList, _, firstMatch, _) = CreateTwoListsWithRuleMatches("main_rule_match_selection_gone");
+                firstList.SelectedRuleMatchResult = firstMatch;
+
+                firstList.SelectedHighlightRuleProfileOption = NoHighlightRuleProfile(firstList);
+
+                Assert.Null(firstList.SelectedRuleMatchResult);
+                Assert.Null(vm.SelectedRuleMatchResult);
+            });
+        }
+
+        [Fact]
+        public void SelectingAMatchInTheLogList_SelectsItInTheRuleMatchesOfItsOwnList()
+        {
+            StaTestHelper.Run(() =>
+            {
+                var (vm, firstList, secondList, firstMatch, secondMatch) = CreateTwoListsWithRuleMatches("main_rule_match_selection_from_log");
+                secondList.SelectedRuleMatchResult = secondMatch;
+
+                // What clicking the entry in the log list does. The second list then drops its
+                // selection, which must not clear the new one.
+                firstList.SelectEntryCommand.Execute(firstMatch);
+
+                Assert.Same(firstMatch, vm.SelectedRuleMatchResult);
+                Assert.Same(firstMatch, firstList.SelectedRuleMatchResult);
+                Assert.Null(secondList.SelectedRuleMatchResult);
+            });
+        }
+
+        /// <summary>
+        /// Loading files into a list replaces all of its matches. The match the user selected in
+        /// another list stays selected, and stays one of the rule matches.
+        /// </summary>
+        [Fact]
+        public void RuleMatchSelection_IsKept_WhenAnotherListLoadsFiles()
+        {
+            StaTestHelper.RunOnDispatcher(async () =>
+            {
+                var (vm, firstList, secondList, firstMatch, secondMatch) = CreateTwoListsWithRuleMatches("main_rule_match_selection_load");
+                firstList.SelectedRuleMatchResult = firstMatch;
+
+                var logDir = CreateTempDir("main_rule_match_selection_load_files");
+                var logPath = Path.Combine(logDir, "second.log");
+                File.WriteAllText(logPath,
+                    "01.01.2024 10:00:00.000 | ERROR | timeout in loaded log\n" +
+                    "01.01.2024 10:00:01.000 | INFO | normal operation\n");
+
+                var selectionLostWhileLoading = false;
+                firstList.RuleMatchSelectionChanged += (_, e) => selectionLostWhileLoading |= e.Current is null;
+
+                await secondList.LoadFilesFromExternalAsync([logPath]);
+                await WaitUntilAsync(() => secondList.RuleMatchResults.Count == 1
+                    && vm.RuleMatchResults.Count == 2
+                    && !vm.RuleMatchResults.Contains(secondMatch));
+
+                Assert.False(selectionLostWhileLoading);
+                Assert.Same(firstMatch, firstList.SelectedRuleMatchResult);
+                Assert.Same(firstMatch, vm.SelectedRuleMatchResult);
+                Assert.Contains(firstMatch, vm.RuleMatchResults);
+            });
+        }
+
+        // Two log lists with one rule match each, found by the same highlight rule.
+        private static (MainViewModel Vm, LogListViewModel FirstList, LogListViewModel SecondList, LogFileEntry FirstMatch, LogFileEntry SecondMatch)
+            CreateTwoListsWithRuleMatches(string name)
+        {
+            AppSettingsManager.Initialize(CreateTempDir(name));
+            var vm = new MainViewModel(AppSettingsManager.Instance);
+            var firstList = vm.Lists[0];
+            vm.AddListCommand.Execute(null);
+            var secondList = vm.Lists[1];
+
+            var firstMatch = new LogFileEntry
+            {
+                LineNumber = 5,
+                Date = new DateTime(2024, 1, 1, 9, 0, 0),
+                Type = LogType.Error,
+                Text = "timeout in first log"
+            };
+            var secondMatch = new LogFileEntry
+            {
+                LineNumber = 7,
+                Date = new DateTime(2024, 1, 1, 9, 1, 0),
+                Type = LogType.Error,
+                Text = "timeout in second log"
+            };
+            firstList.LogFilesEntries.Add(firstMatch);
+            secondList.LogFilesEntries.Add(secondMatch);
+
+            vm.SettingsVM!.HighlightSearchText = "timeout";
+            vm.SettingsVM.HighlightColor = "#FFFF00";
+            vm.SettingsVM.AddHighlightRuleCommand.Execute(null);
+
+            Assert.Contains(firstMatch, firstList.RuleMatchResults);
+            Assert.Contains(secondMatch, secondList.RuleMatchResults);
+            return (vm, firstList, secondList, firstMatch, secondMatch);
+        }
+
+        // "Keine" in the highlight profile box of a list.
+        private static LogListViewModel.HighlightRuleProfileOption NoHighlightRuleProfile(LogListViewModel list) =>
+            list.HighlightRuleProfileOptions.First(option => option.Profile is null);
+
+        // Polls on the dispatcher thread, so queued dispatcher work keeps running.
+        private static async Task WaitUntilAsync(Func<bool> condition)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!condition())
+            {
+                Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for the rule matches.");
+                await Task.Delay(10);
+            }
+        }
     }
 }

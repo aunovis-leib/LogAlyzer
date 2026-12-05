@@ -25,11 +25,26 @@ namespace LogAlyzer.Tests
         [Fact]
         public void RuleMatchResultsListView_DoesNotFollowTheCurrentItem()
         {
-            var document = XDocument.Load(FindSourceFile("LogAlyzer", "Views", "LogListView.xaml"));
-            var listView = document.Descendants(Presentation + "ListView")
-                .Single(element => (string?)element.Attribute(Xaml + "Name") == "RuleMatchResultsListView");
+            Assert.Equal("False", (string?)LoadRuleMatchResultsListView().Attribute("IsSynchronizedWithCurrentItem"));
+        }
 
-            Assert.Equal("False", (string?)listView.Attribute("IsSynchronizedWithCurrentItem"));
+        /// <summary>
+        /// Every log list has its own rule match list. Bound to one selection shared by all lists, a
+        /// list whose selected match disappears would clear the selection shown by the other lists.
+        /// </summary>
+        [Fact]
+        public void RuleMatchResultsListView_BindsTheSelectionOfItsOwnList()
+        {
+            Assert.Equal(
+                "{Binding SelectedRuleMatchResult, Mode=TwoWay}",
+                (string?)LoadRuleMatchResultsListView().Attribute("SelectedItem"));
+        }
+
+        private static XElement LoadRuleMatchResultsListView()
+        {
+            var document = XDocument.Load(FindSourceFile("LogAlyzer", "Views", "LogListView.xaml"));
+            return document.Descendants(Presentation + "ListView")
+                .Single(element => (string?)element.Attribute(Xaml + "Name") == "RuleMatchResultsListView");
         }
 
         private static string FindSourceFile(params string[] relativePath)

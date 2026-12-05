@@ -115,6 +115,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     public event EventHandler? HighlightsUpdated;
     public event EventHandler? FilterChanged;
     public event EventHandler<LogFileEntry?>? EntrySelected;
+    public event EventHandler<RuleMatchSelectionChangedEventArgs>? RuleMatchSelectionChanged;
     public event EventHandler<string>? GlobalSearchRequested;
     public event EventHandler<LogType>? TypesChanged;
     public event EventHandler? OpenSettingsRequested;
@@ -212,6 +213,14 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     }
 
     public RangeObservableCollection<LogFileEntry> RuleMatchResults { get; } = [];
+
+    /// <summary>
+    /// The match selected in the rule match tab of this list, always one of <see cref="RuleMatchResults"/>.
+    /// <see cref="MainViewModel"/> sets it to the selected rule match when that match belongs to this
+    /// list and to null otherwise; every change is reported through <see cref="RuleMatchSelectionChanged"/>.
+    /// </summary>
+    [ObservableProperty]
+    private LogFileEntry? _selectedRuleMatchResult;
 
     private int _highlightsVersion;
 
@@ -1587,11 +1596,24 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         // One Reset instead of a Remove/Add notification per match: the grouped view bound to
         // this collection would otherwise regroup on every single Add.
         RuleMatchResults.ReplaceAll(ruleMatches);
+
+        // The rule match list drops a selected match that is gone. The tab may not be shown,
+        // so the view model does not rely on the list to do it.
+        if (SelectedRuleMatchResult is not null && !ruleMatches.Contains(SelectedRuleMatchResult))
+        {
+            SelectedRuleMatchResult = null;
+        }
     }
 
     public void ClearRuleMatchResults()
     {
         RuleMatchResults.Clear();
+        SelectedRuleMatchResult = null;
+    }
+
+    partial void OnSelectedRuleMatchResultChanged(LogFileEntry? oldValue, LogFileEntry? newValue)
+    {
+        RuleMatchSelectionChanged?.Invoke(this, new RuleMatchSelectionChangedEventArgs(oldValue, newValue));
     }
 
     private void RefreshView()
@@ -1845,4 +1867,12 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         }
         _loadCancellation?.Dispose();
     }
+}
+
+/// <summary>The rule match selection of a log list changed from <see cref="Previous"/> to <see cref="Current"/>.</summary>
+public sealed class RuleMatchSelectionChangedEventArgs(LogFileEntry? previous, LogFileEntry? current) : EventArgs
+{
+    public LogFileEntry? Previous { get; } = previous;
+
+    public LogFileEntry? Current { get; } = current;
 }
