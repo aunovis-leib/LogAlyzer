@@ -739,12 +739,8 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
             _debounceTimer = null;
         }
 
-        if (_filterDebounceTimer != null)
-        {
-            _filterDebounceTimer.Stop();
-            _filterDebounceTimer.Tick -= (s, e) => { };
-            _filterDebounceTimer = null;
-        }
+        // The filter debounce timer does not belong to auto-reload: stopping it here would drop a
+        // pending filter refresh, leaving the filtered count and the rule matches out of date.
     }
 
     private HashSet<string> _pendingFileChanges = new(StringComparer.OrdinalIgnoreCase);
