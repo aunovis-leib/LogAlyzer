@@ -7,7 +7,9 @@ namespace LogAlyzer.Services.Parsing
 {
     public sealed class LegacyLogParser : ILogParser
     {
+        private const string DateFormat = "dd.MM.yyyy HH:mm:ss.fff";
         private static readonly CultureInfo GermanCulture = CultureInfo.GetCultureInfo("de-DE");
+        private static readonly FixedWidthDateTimeFormat FastDateFormat = FixedWidthDateTimeFormat.TryCreate(DateFormat, requireDate: true)!;
         private readonly ILogger<LegacyLogParser> _logger = AppServices.CreateLogger<LegacyLogParser>();
 
         public LegacyLogParser()
@@ -30,19 +32,24 @@ namespace LogAlyzer.Services.Parsing
             var typePart = line.AsSpan(firstSep + 1, secondSep - firstSep - 1).Trim();
             var textPart = line.AsSpan(secondSep + 1).Trim();
 
-            if (!TryParseDate(datePart, "dd.MM.yyyy HH:mm:ss.fff", out var dt))
+            if (!TryParseDate(datePart, out var dt))
                 return false;
 
             entry.Date = dt;
-            entry.Type = TryParseLogType(typePart);
+            entry.Type = LogTypeParser.Parse(typePart);
             entry.Text = textPart.ToString();
             entry.RawLine = line;
             return true;
         }
 
-        private static bool TryParseDate(ReadOnlySpan<char> datePart, string dateFormat, out DateTime dt)
+        private static bool TryParseDate(ReadOnlySpan<char> datePart, out DateTime dt)
         {
-            if (DateTime.TryParseExact(datePart, dateFormat, GermanCulture, DateTimeStyles.None, out dt))
+            if (FastDateFormat.TryParse(datePart, out dt))
+            {
+                return true;
+            }
+
+            if (DateTime.TryParseExact(datePart, DateFormat, GermanCulture, DateTimeStyles.None, out dt))
             {
                 return true;
             }
@@ -56,21 +63,6 @@ namespace LogAlyzer.Services.Parsing
                 return true;
             }
             return false;
-        }
-
-        private static LogType TryParseLogType(ReadOnlySpan<char> typePart)
-        {
-            var sanitizedType = typePart.ToString().Replace("\t", string.Empty).Trim();
-            if (int.TryParse(sanitizedType, out var numeric))
-            {
-                return (LogType)numeric;
-            }
-
-            if (!Enum.TryParse<LogType>(sanitizedType, true, out var type))
-            {
-                type = LogType.Info;
-            }
-            return type;
         }
     }
 }

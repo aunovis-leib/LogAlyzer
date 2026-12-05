@@ -1,7 +1,6 @@
 using LogAlyzer.Models;
 using System.Collections;
 using System.Collections.Specialized;
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -34,9 +33,24 @@ public sealed class LogMiniMap : FrameworkElement
             typeof(LogMiniMap),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender, OnSourceListViewChanged));
 
+    /// <summary>
+    /// Bump this value whenever the highlight colors of the entries change. The minimap does not
+    /// subscribe to every entry (that costs a delegate per entry and O(n) work on every reset),
+    /// so this is its only signal that markers need to be redrawn without a collection change.
+    /// </summary>
+    public static readonly DependencyProperty HighlightsVersionProperty =
+        DependencyProperty.Register(
+            nameof(HighlightsVersion),
+            typeof(int),
+            typeof(LogMiniMap),
+            new FrameworkPropertyMetadata(0, OnHighlightsVersionChanged));
+
     private INotifyCollectionChanged? _currentCollection;
-    private readonly List<INotifyPropertyChanged> _subscribedEntries = [];
     private ListView? _attachedListView;
+
+    // Cached copy of the entries in display order. Rebuilt lazily after a collection change so
+    // that rendering and mouse hover do not enumerate the whole (possibly huge) view each time.
+    private LogFileEntry[]? _entriesSnapshot;
     private readonly Dictionary<string, SolidColorBrush?> _brushCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _renderRequested;
     private bool _isScrubbing;
@@ -64,9 +78,22 @@ public sealed class LogMiniMap : FrameworkElement
         set => SetValue(SourceListViewProperty, value);
     }
 
+    public int HighlightsVersion
+    {
+        get => (int)GetValue(HighlightsVersionProperty);
+        set => SetValue(HighlightsVersionProperty, value);
+    }
+
     public LogMiniMap()
     {
         SizeChanged += (_, _) => RequestRender();
+        Loaded += (_, _) =>
+        {
+            // Unloaded detaches everything; re-attach when the control comes back into the tree.
+            AttachToEntries(Entries);
+            AttachListView(_attachedListView, SourceListView);
+            RequestRender();
+        };
         Unloaded += (_, _) => DetachAll();
     }
 
@@ -104,8 +131,8 @@ public sealed class LogMiniMap : FrameworkElement
         // even where no colored marker is drawn.
         drawingContext.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, width, height));
 
-        var entries = Entries.OfType<LogFileEntry>().ToList();
-        if (entries.Count == 0)
+        var entries = GetEntriesSnapshot();
+        if (entries.Length == 0)
         {
             return;
         }
@@ -116,10 +143,16 @@ public sealed class LogMiniMap : FrameworkElement
             return;
         }
 
-        var slotHeight = drawableHeight / entries.Count;
+        var slotHeight = drawableHeight / entries.Length;
         var markerHeight = Math.Max(MinimumMarkerHeight, slotHeight);
 
-        for (var i = 0; i < entries.Count; i++)
+        if (slotHeight < 1d)
+        {
+            RenderDenseMarkers(drawingContext, entries, width, drawableHeight, slotHeight, markerHeight);
+            return;
+        }
+
+        for (var i = 0; i < entries.Length; i++)
         {
             var colorHex = entries[i].HighlightColor;
             if (string.IsNullOrWhiteSpace(colorHex))
@@ -141,6 +174,71 @@ public sealed class LogMiniMap : FrameworkElement
             }
 
             drawingContext.DrawRectangle(brush, null, new Rect(0, y, width, marker));
+        }
+    }
+
+    /// <summary>
+    /// With more entries than pixel rows the markers overlap heavily, and one rectangle per
+    /// highlighted entry costs a lot of UI and render thread time without any visible gain.
+    /// Instead every pixel row takes the brush of the last marker covering it (the one that was
+    /// painted on top before), and runs of equal rows are drawn as a single rectangle.
+    /// </summary>
+    private void RenderDenseMarkers(
+        DrawingContext drawingContext,
+        LogFileEntry[] entries,
+        double width,
+        double height,
+        double slotHeight,
+        double markerHeight)
+    {
+        var rowCount = (int)Math.Ceiling(height);
+        var rows = new SolidColorBrush?[rowCount];
+        string? lastColorHex = null;
+        SolidColorBrush? lastBrush = null;
+
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var colorHex = entries[i].HighlightColor;
+            if (string.IsNullOrWhiteSpace(colorHex))
+            {
+                continue;
+            }
+
+            if (!ReferenceEquals(colorHex, lastColorHex))
+            {
+                lastColorHex = colorHex;
+                lastBrush = GetBrush(colorHex);
+            }
+
+            if (lastBrush is null)
+            {
+                continue;
+            }
+
+            var top = i * slotHeight;
+            var bottom = Math.Min(top + markerHeight, height);
+            var lastRow = Math.Min(rowCount - 1, (int)Math.Ceiling(bottom) - 1);
+            for (var row = (int)top; row <= lastRow; row++)
+            {
+                rows[row] = lastBrush;
+            }
+        }
+
+        var runStart = 0;
+        for (var row = 1; row <= rowCount; row++)
+        {
+            if (row < rowCount && ReferenceEquals(rows[row], rows[runStart]))
+            {
+                continue;
+            }
+
+            if (rows[runStart] is { } runBrush)
+            {
+                var runBottom = Math.Min(row, height);
+                drawingContext.DrawRectangle(runBrush, null, new Rect(0, runStart, width, runBottom - runStart));
+            }
+
+            runStart = row;
         }
     }
 
@@ -189,15 +287,15 @@ public sealed class LogMiniMap : FrameworkElement
             return;
         }
 
-        var entries = Entries?.OfType<LogFileEntry>().ToList();
-        if (entries is null || entries.Count == 0 || ActualHeight <= 0)
+        var entries = GetEntriesSnapshot();
+        if (entries.Length == 0 || ActualHeight <= 0)
         {
             return;
         }
 
         var ratio = Math.Clamp(position.Y / ActualHeight, 0d, 1d);
-        var targetIndex = (int)Math.Floor(ratio * entries.Count);
-        targetIndex = Math.Clamp(targetIndex, 0, entries.Count - 1);
+        var targetIndex = (int)Math.Floor(ratio * entries.Length);
+        targetIndex = Math.Clamp(targetIndex, 0, entries.Length - 1);
         var targetEntry = entries[targetIndex];
 
         var scrollViewer = FindVisualChild<ScrollViewer>(listView);
@@ -257,8 +355,8 @@ public sealed class LogMiniMap : FrameworkElement
     {
         entry = null;
 
-        var entries = Entries?.OfType<LogFileEntry>().ToList();
-        if (entries is null || entries.Count == 0)
+        var entries = GetEntriesSnapshot();
+        if (entries.Length == 0)
         {
             return false;
         }
@@ -270,7 +368,7 @@ public sealed class LogMiniMap : FrameworkElement
             return false;
         }
 
-        var slotHeight = drawableHeight / entries.Count;
+        var slotHeight = drawableHeight / entries.Length;
         if (slotHeight <= 0)
         {
             return false;
@@ -281,17 +379,17 @@ public sealed class LogMiniMap : FrameworkElement
         if (!requireHighlighted)
         {
             var index = (int)(relativeY / slotHeight);
-            index = Math.Clamp(index, 0, entries.Count - 1);
+            index = Math.Clamp(index, 0, entries.Length - 1);
             entry = entries[index];
             return true;
         }
 
         var markerHeight = Math.Max(MinimumMarkerHeight, slotHeight);
         var estimatedIndex = (int)(relativeY / slotHeight);
-        estimatedIndex = Math.Clamp(estimatedIndex, 0, entries.Count - 1);
+        estimatedIndex = Math.Clamp(estimatedIndex, 0, entries.Length - 1);
 
         var searchStart = Math.Max(0, estimatedIndex - 2);
-        var searchEnd = Math.Min(entries.Count - 1, estimatedIndex + 2);
+        var searchEnd = Math.Min(entries.Length - 1, estimatedIndex + 2);
 
         for (var i = searchStart; i <= searchEnd; i++)
         {
@@ -359,13 +457,23 @@ public sealed class LogMiniMap : FrameworkElement
         miniMap.RequestRender();
     }
 
+    private static void OnHighlightsVersionChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is LogMiniMap miniMap)
+        {
+            miniMap.RequestRender();
+        }
+    }
+
+    // Deliberately no LayoutUpdated subscription: LayoutUpdated fires after every layout pass in
+    // the window, and InvalidateVisual itself causes a layout pass, so re-rendering from it formed
+    // an endless render loop that kept the UI thread busy even while the application was idle.
     private void AttachListView(ListView? oldListView, ListView? newListView)
     {
         if (oldListView is not null)
         {
             oldListView.Loaded -= SourceListViewOnLayoutChanged;
             oldListView.SizeChanged -= SourceListViewOnLayoutChanged;
-            oldListView.LayoutUpdated -= SourceListViewOnLayoutUpdated;
         }
 
         _attachedListView = newListView;
@@ -374,7 +482,6 @@ public sealed class LogMiniMap : FrameworkElement
         {
             newListView.Loaded += SourceListViewOnLayoutChanged;
             newListView.SizeChanged += SourceListViewOnLayoutChanged;
-            newListView.LayoutUpdated += SourceListViewOnLayoutUpdated;
         }
     }
 
@@ -384,11 +491,6 @@ public sealed class LogMiniMap : FrameworkElement
     }
 
     private void SourceListViewOnLayoutChanged(object? sender, SizeChangedEventArgs e)
-    {
-        RequestRender();
-    }
-
-    private void SourceListViewOnLayoutUpdated(object? sender, EventArgs e)
     {
         RequestRender();
     }
@@ -448,97 +550,64 @@ public sealed class LogMiniMap : FrameworkElement
 
     private void AttachToEntries(IEnumerable? entries)
     {
-        DetachAll();
+        DetachCollection();
+        _entriesSnapshot = null;
 
         if (entries is INotifyCollectionChanged collectionChanged)
         {
             _currentCollection = collectionChanged;
             _currentCollection.CollectionChanged += OnCollectionChanged;
         }
-
-        if (entries is null)
-        {
-            return;
-        }
-
-        foreach (var notifyPropertyChanged in entries.OfType<INotifyPropertyChanged>())
-        {
-            notifyPropertyChanged.PropertyChanged += OnEntryPropertyChanged;
-            _subscribedEntries.Add(notifyPropertyChanged);
-        }
     }
 
     private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.Action == NotifyCollectionChangedAction.Reset)
-        {
-            if (Entries is IEnumerable current)
-            {
-                AttachToEntries(current);
-            }
-
-            RequestRender();
-            return;
-        }
-
-        if (e.OldItems is not null)
-        {
-            foreach (var oldItem in e.OldItems.OfType<INotifyPropertyChanged>())
-            {
-                oldItem.PropertyChanged -= OnEntryPropertyChanged;
-                _subscribedEntries.Remove(oldItem);
-            }
-        }
-
-        if (e.NewItems is not null)
-        {
-            foreach (var newItem in e.NewItems.OfType<INotifyPropertyChanged>())
-            {
-                if (_subscribedEntries.Contains(newItem))
-                {
-                    continue;
-                }
-
-                newItem.PropertyChanged += OnEntryPropertyChanged;
-                _subscribedEntries.Add(newItem);
-            }
-        }
-
+        _entriesSnapshot = null;
         RequestRender();
     }
 
-    private void OnEntryPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    /// <summary>
+    /// Returns the entries in display order. The copy is cached while the source raises collection
+    /// change notifications; sources that cannot notify are re-read on every call.
+    /// </summary>
+    private LogFileEntry[] GetEntriesSnapshot()
     {
-        if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(LogFileEntry.HighlightColor))
+        if (_entriesSnapshot is not null)
         {
-            RequestRender();
+            return _entriesSnapshot;
         }
+
+        var entries = Entries;
+        if (entries is null)
+        {
+            return [];
+        }
+
+        var snapshot = entries.OfType<LogFileEntry>().ToArray();
+        if (_currentCollection is not null)
+        {
+            _entriesSnapshot = snapshot;
+        }
+
+        return snapshot;
     }
 
-    private void DetachAll()
+    private void DetachCollection()
     {
-        _hoverToolTip.IsOpen = false;
-
-        if (_attachedListView is not null)
-        {
-            _attachedListView.Loaded -= SourceListViewOnLayoutChanged;
-            _attachedListView.SizeChanged -= SourceListViewOnLayoutChanged;
-            _attachedListView.LayoutUpdated -= SourceListViewOnLayoutUpdated;
-            _attachedListView = null;
-        }
-
         if (_currentCollection is not null)
         {
             _currentCollection.CollectionChanged -= OnCollectionChanged;
             _currentCollection = null;
         }
 
-        foreach (var notifyPropertyChanged in _subscribedEntries)
-        {
-            notifyPropertyChanged.PropertyChanged -= OnEntryPropertyChanged;
-        }
+        _entriesSnapshot = null;
+    }
 
-        _subscribedEntries.Clear();
+    private void DetachAll()
+    {
+        _hoverToolTip.IsOpen = false;
+        AttachListView(_attachedListView, null);
+        DetachCollection();
     }
 
     private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject

@@ -6,19 +6,14 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
-using System.Collections;
-using System.Globalization;
 
 namespace LogAlyzer.Views;
 
 public partial class LogListView : UserControl
 {
-    private SettingsViewModel? _settingsViewModel;
     private LogListViewModel? _viewModel;
     private MainViewModel? _mainViewModel;
     private Window? _ownerWindow;
-    private string? _currentCsvSortColumn;
-    private ListSortDirection _currentCsvSortDirection = ListSortDirection.Ascending;
 
     public LogListView()
     {
@@ -118,18 +113,10 @@ public partial class LogListView : UserControl
         }
 
         // Keep the first two fixed columns (# and Date), drop the rest.
+        // The sort order belongs to the view model, which drops a sort by a CSV column that is gone.
         while (gridView.Columns.Count > 2)
         {
             gridView.Columns.RemoveAt(gridView.Columns.Count - 1);
-        }
-
-        // Reset any active custom (CSV) sort; the fixed columns use SortDescriptions.
-        _currentCsvSortColumn = null;
-        if (LogsListView?.ItemsSource is not null
-            && CollectionViewSource.GetDefaultView(LogsListView.ItemsSource) is ListCollectionView lcv
-            && lcv.CustomSort != null)
-        {
-            lcv.CustomSort = null;
         }
 
         if (vm.IsCsvMode)
@@ -153,7 +140,7 @@ public partial class LogListView : UserControl
             Content = columnName,
             Tag = columnName
         };
-        header.Click += GridViewColumnHeader_Click;
+        header.Click += CsvColumnHeader_Click;
 
         return new GridViewColumn
         {
@@ -162,94 +149,24 @@ public partial class LogListView : UserControl
         };
     }
 
-    private void GridViewColumnHeader_Click(object sender, System.Windows.RoutedEventArgs e)
+    /// <summary>Header click on a fixed column; its Tag names a <see cref="LogSortColumn"/>.</summary>
+    private void GridViewColumnHeader_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not GridViewColumnHeader header)
-            return;
-
-        var sortBy = header.Tag as string;
-        var listView = GetListView();
-        if (listView == null || string.IsNullOrEmpty(sortBy))
-            return;
-
-        var view = CollectionViewSource.GetDefaultView(listView.ItemsSource);
-        if (view == null)
-            return;
-
-        // Get settings from data context if available
-        if (_settingsViewModel == null && DataContext is LogListViewModel vm)
+        if (sender is GridViewColumnHeader { Tag: string tag }
+            && System.Enum.TryParse<LogSortColumn>(tag, out var column)
+            && column != LogSortColumn.CsvField)
         {
-            _settingsViewModel = vm.Settings;
+            _viewModel?.SortByColumn(column);
         }
-
-        // Dynamic CSV columns cannot be sorted via SortDescriptions (indexer path),
-        // so use a custom comparer on the underlying ListCollectionView.
-        if (_viewModel?.IsCsvMode == true
-            && _viewModel.CsvDisplayColumns.Contains(sortBy)
-            && view is ListCollectionView csvView)
-        {
-            var direction = ListSortDirection.Ascending;
-            if (string.Equals(_currentCsvSortColumn, sortBy, System.StringComparison.Ordinal))
-            {
-                direction = _currentCsvSortDirection == ListSortDirection.Ascending
-                    ? ListSortDirection.Descending
-                    : ListSortDirection.Ascending;
-            }
-
-            _currentCsvSortColumn = sortBy;
-            _currentCsvSortDirection = direction;
-
-            csvView.SortDescriptions.Clear();
-            csvView.CustomSort = new CsvFieldComparer(sortBy, direction);
-            return;
-        }
-
-        // Fixed columns: clear any active custom sort before using SortDescriptions.
-        if (view is ListCollectionView lcv && lcv.CustomSort != null)
-        {
-            lcv.CustomSort = null;
-            _currentCsvSortColumn = null;
-        }
-
-        UpdateSortDescriptions(view, sortBy, _settingsViewModel);
-        view.Refresh();
     }
 
-    private static void UpdateSortDescriptions(ICollectionView view, string sortBy, SettingsViewModel? settings)
+    /// <summary>Header click on a dynamic CSV column; its Tag is the column name.</summary>
+    private void CsvColumnHeader_Click(object sender, RoutedEventArgs e)
     {
-        var current = ListSortDirection.Ascending;
-
-        if (view.SortDescriptions.Count > 0)
+        if (sender is GridViewColumnHeader { Tag: string columnName })
         {
-            var existing = view.SortDescriptions[0];
-            if (existing.PropertyName == sortBy)
-            {
-                current = existing.Direction == ListSortDirection.Ascending
-                    ? ListSortDirection.Descending
-                    : ListSortDirection.Ascending;
-            }
-            view.SortDescriptions.Clear();
+            _viewModel?.SortByCsvColumn(columnName);
         }
-        else if (sortBy == "Date" && settings != null)
-        {
-            // For initial Date column sort, use the setting
-            current = settings.DateSortDescending ? ListSortDirection.Descending : ListSortDirection.Ascending;
-        }
-
-        view.SortDescriptions.Add(new SortDescription(sortBy, current));
-    }
-
-    private ListView? GetListView()
-    {
-        if (Content is Grid grid)
-        {
-            foreach (var child in grid.Children)
-            {
-                if (child is ListView lv) return lv;
-            }
-        }
-
-        return null;
     }
 
     private void ListViewItem_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -414,36 +331,6 @@ public partial class LogListView : UserControl
         else
         {
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new System.Action(Scroll));
-        }
-    }
-
-    /// <summary>
-    /// Sorts <see cref="LogFileEntry"/> instances by a dynamic CSV field value.
-    /// Values that parse as numbers are compared numerically, otherwise case-insensitively.
-    /// </summary>
-    private sealed class CsvFieldComparer : IComparer
-    {
-        private readonly string _column;
-        private readonly int _sign;
-
-        public CsvFieldComparer(string column, ListSortDirection direction)
-        {
-            _column = column;
-            _sign = direction == ListSortDirection.Ascending ? 1 : -1;
-        }
-
-        public int Compare(object? x, object? y)
-        {
-            var a = (x as LogFileEntry)?[_column] ?? string.Empty;
-            var b = (y as LogFileEntry)?[_column] ?? string.Empty;
-
-            if (double.TryParse(a, NumberStyles.Any, CultureInfo.InvariantCulture, out var da)
-                && double.TryParse(b, NumberStyles.Any, CultureInfo.InvariantCulture, out var db))
-            {
-                return _sign * da.CompareTo(db);
-            }
-
-            return _sign * string.Compare(a, b, System.StringComparison.OrdinalIgnoreCase);
         }
     }
 }
