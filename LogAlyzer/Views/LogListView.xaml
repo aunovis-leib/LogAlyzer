@@ -550,8 +550,12 @@
                      Header="Regel-Treffer"
                      IsVisibleChanged="BottomTab_IsVisibleChanged"
                      Visibility="{Binding ShowRuleMatchesTab, Converter={StaticResource BoolToVisibilityConverter}}">
+                <!-- The matches are replaced with a single Reset. A list that follows the current item of
+                     its view would then select the first match whenever the selected one disappears
+                     (rule switched off, entry filtered out), and the log list would scroll to it. -->
                 <ListView x:Name="RuleMatchResultsListView"
                           ItemsSource="{Binding Source={StaticResource RuleMatchResultsGroupedView}}"
+                          IsSynchronizedWithCurrentItem="False"
                           SelectedItem="{Binding DataContext.SelectedRuleMatchResult, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
                           MouseDoubleClick="RuleMatchResultsListView_MouseDoubleClick"
                           Margin="8"
