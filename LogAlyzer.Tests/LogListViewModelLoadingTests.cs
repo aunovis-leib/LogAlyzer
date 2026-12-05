@@ -72,6 +72,64 @@ namespace LogAlyzer.Tests
         }
 
         [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        public void LoadFiles_HighlightingSwitchedOffWhileLoading_LeavesNoHighlights(bool fastLoadMode, bool viaProfileSelection)
+        {
+            RunOnDispatcher(async () =>
+            {
+                var temp = CreateTempDir("highlight_off_" + fastLoadMode + "_" + viaProfileSelection);
+                try
+                {
+                    var (vm, settings) = CreateViewModel(temp, fastLoadMode);
+                    var logPath = Path.Combine(temp, "test.log");
+                    WriteLog(logPath, LineCount);
+
+                    // Chunks are highlighted while they are loaded. Switch highlighting off as soon
+                    // as the first chunk is done, as a user could while a large file loads.
+                    var switchedOffWhileLoading = false;
+                    vm.PropertyChanged += (_, e) =>
+                    {
+                        if (switchedOffWhileLoading
+                            || e.PropertyName != nameof(LogListViewModel.LoadingStatus)
+                            || !vm.IsLoading
+                            || vm.LoadingStatus is not string status
+                            || !status.StartsWith("Geladen", StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+
+                        switchedOffWhileLoading = true;
+                        if (viaProfileSelection)
+                        {
+                            // What choosing "Keine" in the highlight profile box does.
+                            vm.SelectedHighlightRuleProfileOption = vm.HighlightRuleProfileOptions.First(option => option.Profile is null);
+                        }
+                        else
+                        {
+                            settings.ApplyHighlightRules = false;
+                        }
+                    };
+
+                    await vm.LoadFilesFromExternalAsync([logPath]);
+
+                    Assert.True(switchedOffWhileLoading);
+                    Assert.Equal(LineCount, vm.LogFilesEntries.Count);
+                    Assert.All(vm.LogFilesEntries, entry => Assert.Null(entry.HighlightColor));
+
+                    vm.RefreshRuleMatchResults(false);
+                    Assert.Empty(vm.RuleMatchResults);
+                }
+                finally
+                {
+                    DeleteTempDir(temp);
+                }
+            });
+        }
+
+        [Theory]
         [InlineData(3)]
         [InlineData(1500)]
         public void AppendReloadedEntries_AddsEntries_AndUpdatesState(int appendCount)

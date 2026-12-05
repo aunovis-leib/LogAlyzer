@@ -1253,6 +1253,9 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                 if (_highlightPassCount != highlightPassCountAtStart)
                 {
                     // The rules changed while loading, so earlier chunks were matched with old rules.
+                    // Record the colors those chunks got first: if highlighting is off now,
+                    // UpdateHighlights only clears entries when it knows that some are colored.
+                    _hasHighlightsApplied |= hasHighlights;
                     UpdateHighlights();
                 }
                 else if (Settings is not null)
