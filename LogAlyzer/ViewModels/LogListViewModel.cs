@@ -195,6 +195,10 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     // LogFilesView as the ListCollectionView it always is (the source is an IList), for CustomSort.
     private readonly ListCollectionView _logFilesListView;
 
+    // The view model and its collection view are created on the UI thread, so this is the UI
+    // dispatcher. Unlike Application.Current it also exists where no application runs (tests).
+    private Dispatcher UiDispatcher => _logFilesListView.Dispatcher;
+
     private LogSortOrder? _sortOrder;
 
     /// <summary>
@@ -758,7 +762,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         }
 
         // Sicherstellen, dass die Timer-Erstellung auf dem UI-Thread erfolgt
-        _ = App.Current.Dispatcher.InvokeAsync(() =>
+        _ = UiDispatcher.InvokeAsync(() =>
         {
             if (_debounceTimer == null)
             {
@@ -782,6 +786,17 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         }
 
         _debounceTimer?.Stop();
+
+        // A running load reads the files itself and records their positions when it is done.
+        // Appending here at the same time would add entries twice and use the parser alongside
+        // the load, so try again later. Holding the semaphore also makes a load that starts
+        // now wait until this pass is done.
+        if (!_loadSemaphore.Wait(0))
+        {
+            Interlocked.Exchange(ref _isProcessingAutoReload, 0);
+            _debounceTimer?.Start();
+            return;
+        }
 
         try
         {
@@ -812,7 +827,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                     if (newEntries is { Count: > 0 })
                     {
                         totalNewEntries += newEntries.Count;
-                        await App.Current.Dispatcher.InvokeAsync(() =>
+                        await UiDispatcher.InvokeAsync(() =>
                         {
                             var maxEntries = Math.Max(1, _appSettings.Settings.SettingsView?.MaxEntriesPerList ?? int.MaxValue);
                             var remaining = Math.Max(0, maxEntries - LogFilesEntries.Count);
@@ -838,7 +853,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
             if (hasPendingChanges)
             {
-                _ = App.Current.Dispatcher.InvokeAsync(() =>
+                _ = UiDispatcher.InvokeAsync(() =>
                 {
                     _debounceTimer?.Stop();
                     _debounceTimer?.Start();
@@ -847,6 +862,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         }
         finally
         {
+            _loadSemaphore.Release();
             Interlocked.Exchange(ref _isProcessingAutoReload, 0);
         }
     }
