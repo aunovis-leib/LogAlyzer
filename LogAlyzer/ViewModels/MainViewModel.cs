@@ -283,6 +283,13 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedRuleMatchResultChanged(LogFileEntry? value)
     {
+        // Every list has its own rule match tab, which can only select a match of its own list.
+        var owner = value is null ? null : Lists.FirstOrDefault(list => list.RuleMatchResults.Contains(value));
+        foreach (var list in Lists)
+        {
+            list.SelectedRuleMatchResult = ReferenceEquals(list, owner) ? value : null;
+        }
+
         if (value is null || ReferenceEquals(SelectedEntryGlobal, value))
         {
             return;
@@ -379,6 +386,7 @@ public partial class MainViewModel : ObservableObject
         vm.HighlightsUpdated += OnHighlightsUpdated;
         vm.FilterChanged += OnListFilterChanged;
         vm.EntrySelected += OnEntrySelected;
+        vm.RuleMatchSelectionChanged += OnListRuleMatchSelectionChanged;
         vm.TypesChanged += OnListTypesChanged;
         vm.OpenSettingsRequested += OnOpenSettingsRequested;
         vm.SetGlobalSearchText = text => GlobalSearchText = text;
@@ -401,6 +409,7 @@ public partial class MainViewModel : ObservableObject
         vm.HighlightsUpdated -= OnHighlightsUpdated;
         vm.FilterChanged -= OnListFilterChanged;
         vm.EntrySelected -= OnEntrySelected;
+        vm.RuleMatchSelectionChanged -= OnListRuleMatchSelectionChanged;
         vm.OpenSettingsRequested -= OnOpenSettingsRequested;
         vm.SetGlobalSearchText = null;
         if (_patternSavedHandlers.Remove(vm, out var patternSavedHandler))
@@ -460,8 +469,29 @@ public partial class MainViewModel : ObservableObject
 
     private void OnEntriesReloading(object? sender, EventArgs e)
     {
-        RuleMatchResults.Clear();
-        SelectedRuleMatchResult = null;
+        // The reloading list clears its matches next, and with them its match selection, which
+        // clears the selected rule match if it was one of them. The other lists keep theirs.
+        if (sender is not LogListViewModel list || list.RuleMatchResults.Count == 0)
+        {
+            return;
+        }
+
+        var reloadingMatches = list.RuleMatchResults.ToHashSet();
+        RuleMatchResults.ReplaceAll(RuleMatchResults.Where(entry => !reloadingMatches.Contains(entry)));
+    }
+
+    private void OnListRuleMatchSelectionChanged(object? sender, RuleMatchSelectionChangedEventArgs e)
+    {
+        if (e.Current is not null)
+        {
+            SelectedRuleMatchResult = e.Current;
+        }
+        else if (ReferenceEquals(SelectedRuleMatchResult, e.Previous))
+        {
+            // The selected match is gone from its list. A list that drops its selection because
+            // another list's match was selected leaves that selection alone.
+            SelectedRuleMatchResult = null;
+        }
     }
 
     private void OnHighlightsUpdated(object? sender, EventArgs e)
@@ -497,7 +527,8 @@ public partial class MainViewModel : ObservableObject
         // Single Reset notification instead of one per match (the bound view is grouped).
         RuleMatchResults.ReplaceAll(ruleMatches);
 
-        if (RuleMatchResults.Count == 0)
+        // The lists drop selected matches that are gone; this also catches one of a removed list.
+        if (SelectedRuleMatchResult is not null && !ruleMatches.Contains(SelectedRuleMatchResult))
         {
             SelectedRuleMatchResult = null;
         }
