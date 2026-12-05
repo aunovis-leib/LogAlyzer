@@ -231,9 +231,8 @@ public partial class MainViewModel : ObservableObject
             FilterToDate = FilterToDate
         };
         ApplyExplorerRootFolder(vm);
+        // Lists_CollectionChanged subscribes to the new list and refreshes the chart.
         Lists.Add(vm);
-        SubscribeToList(vm);
-        RefreshChart();
     }
 
     partial void OnSelectedProfileChanged(ParserProfile? value)
@@ -410,6 +409,7 @@ public partial class MainViewModel : ObservableObject
         vm.FilterChanged -= OnListFilterChanged;
         vm.EntrySelected -= OnEntrySelected;
         vm.RuleMatchSelectionChanged -= OnListRuleMatchSelectionChanged;
+        vm.TypesChanged -= OnListTypesChanged;
         vm.OpenSettingsRequested -= OnOpenSettingsRequested;
         vm.SetGlobalSearchText = null;
         if (_patternSavedHandlers.Remove(vm, out var patternSavedHandler))

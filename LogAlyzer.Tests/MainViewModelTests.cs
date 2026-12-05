@@ -515,6 +515,58 @@ namespace LogAlyzer.Tests
             });
         }
 
+        /// <summary>
+        /// A list added with the plus button must be subscribed once, like the first list.
+        /// Subscribed twice, every event of the list ran its handler twice.
+        /// </summary>
+        [Fact]
+        public void AddedList_ReachesTheMainViewModelAsOftenAsTheFirstList()
+        {
+            StaTestHelper.Run(() =>
+            {
+                var (vm, firstList, secondList, _, _) = CreateTwoListsWithRuleMatches("main_added_list_subscribed_once");
+                var refreshes = 0;
+                vm.RuleMatchResults.CollectionChanged += (_, _) => refreshes++;
+
+                // A filter change of a list refreshes the rule matches of the main view model.
+                firstList.SelectedType = LogType.Error;
+                var firstListRefreshes = refreshes;
+                refreshes = 0;
+                secondList.SelectedType = LogType.Error;
+
+                Assert.True(firstListRefreshes > 0);
+                Assert.Equal(firstListRefreshes, refreshes);
+            });
+        }
+
+        [Fact]
+        public void RemovedList_NoLongerReachesTheMainViewModel()
+        {
+            StaTestHelper.Run(() =>
+            {
+                AppSettingsManager.Initialize(CreateTempDir("main_removed_list_unsubscribed"));
+                var vm = new MainViewModel(AppSettingsManager.Instance);
+                vm.AddListCommand.Execute(null);
+                var removedList = vm.Lists[1];
+                vm.RemoveListCommand.Execute(removedList);
+                Assert.DoesNotContain(removedList, vm.Lists);
+                var typeToShow = vm.ChartVM.TypeToShow;
+
+                var entry = new LogFileEntry
+                {
+                    Date = new DateTime(2024, 1, 1, 9, 0, 0),
+                    Type = LogType.Warning,
+                    Text = "warning in removed list"
+                };
+                removedList.LogFilesEntries.Add(entry);
+                removedList.SelectedType = LogType.Warning;
+                removedList.SelectEntryCommand.Execute(entry);
+
+                Assert.Equal(typeToShow, vm.ChartVM.TypeToShow);
+                Assert.Null(vm.SelectedEntryGlobal);
+            });
+        }
+
         // Two log lists with one rule match each, found by the same highlight rule.
         private static (MainViewModel Vm, LogListViewModel FirstList, LogListViewModel SecondList, LogFileEntry FirstMatch, LogFileEntry SecondMatch)
             CreateTwoListsWithRuleMatches(string name)
