@@ -105,6 +105,9 @@ dotnet run --project LogAlyzer.McpServer/LogAlyzer.McpServer.csproj
 ```
 
 The process is intended to be launched by an MCP client, not manually typed against.
+It reads one JSON-RPC message per line, as the MCP `stdio` transport specifies, and replies
+the same way. A message with a `Content-Length` header in front is still read, and its reply
+gets such a header too.
 
 ## Live integration note
 
@@ -114,13 +117,23 @@ already parsed entries currently loaded in its UI lists.
 
 ## Example MCP client registration
 
-Use your client’s MCP config format and point it to:
+Publish the server to a folder outside the repository (default
+`%LOCALAPPDATA%\LogAlyzer.McpServer`):
 
-- command: `dotnet`
-- args:
-  - `run`
-  - `--project`
-  - `D:/Git/Projekte/LogAlyzer/LogAlyzer.McpServer/LogAlyzer.McpServer.csproj`
+```powershell
+./scripts/publish-mcp-server.ps1
+```
+
+Then use your client’s MCP config format and point it to:
+
+- command: `%LOCALAPPDATA%\LogAlyzer.McpServer\LogAlyzer.McpServer.exe` (write the full path)
+- args: none
+
+Run the script again after changing the server or the `LogAlyzer` code it uses. It refuses
+while the server still runs from that folder, so close the clients that use it first.
+
+Launching the server with `dotnet run --project ...` works too, but then every client start
+builds `LogAlyzer`, into the same output folders that the app and the tests use.
 
 ## Next extension ideas
 
