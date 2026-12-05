@@ -201,7 +201,8 @@ public partial class MainViewModel : ObservableObject
         HandleOldItems(e.OldItems);
         RefreshChart();
         ScheduleSearchResultsRefresh(immediate: true);
-        RefreshRuleMatchResults();
+        // The other lists keep their matches; those of a removed list drop out of the merged ones.
+        RefreshRuleMatchResults(e.NewItems?.OfType<LogListViewModel>() ?? []);
     }
 
     private void HandleNewItems(System.Collections.IList? newItems)
@@ -429,6 +430,8 @@ public partial class MainViewModel : ObservableObject
 
     private async void EntriesReloaded(object? sender, EventArgs e)
     {
+        // The rule matches are not rebuilt here: the list raised FilterChanged for the new
+        // entries just before, which rebuilt them.
         if (!await RematchPatternsAsync())
         {
             return;
@@ -436,7 +439,6 @@ public partial class MainViewModel : ObservableObject
 
         RefreshChart();
         ScheduleSearchResultsRefresh(immediate: true);
-        RefreshRuleMatchResults();
     }
 
     /// <summary>
@@ -519,12 +521,18 @@ public partial class MainViewModel : ObservableObject
 
     private void OnHighlightsUpdated(object? sender, EventArgs e)
     {
-        RefreshRuleMatchResults();
+        if (sender is LogListViewModel list)
+        {
+            RefreshRuleMatchResults([list]);
+        }
     }
 
     private void OnListFilterChanged(object? sender, EventArgs e)
     {
-        RefreshRuleMatchResults();
+        if (sender is LogListViewModel list)
+        {
+            RefreshRuleMatchResults([list]);
+        }
     }
 
     private void OnListTypesChanged(object? sender, LogType selectedType)
@@ -533,10 +541,17 @@ public partial class MainViewModel : ObservableObject
         RefreshChart();
     }
 
-    private void RefreshRuleMatchResults()
+    private void RefreshRuleMatchResults() => RefreshRuleMatchResults(Lists);
+
+    /// <summary>
+    /// Rebuilds the rule matches of the given lists and merges the matches of all lists. The
+    /// other lists keep theirs: a rebuild reads every entry of a list, and auto-reload changes
+    /// one list several times a second.
+    /// </summary>
+    private void RefreshRuleMatchResults(IEnumerable<LogListViewModel> changedLists)
     {
         var limitToFilteredEntries = SettingsVM?.LimitRuleResultsToFilteredEntries == true;
-        foreach (var list in Lists)
+        foreach (var list in changedLists)
         {
             list.RefreshRuleMatchResults(limitToFilteredEntries);
         }
