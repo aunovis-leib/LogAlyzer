@@ -276,6 +276,7 @@
                                 <ctrls:LogMiniMap x:Name="MiniMap"
                                                   Entries="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=ListView}}"
                                                   SourceListView="{Binding RelativeSource={RelativeSource AncestorType=ListView}}"
+                                                  HighlightsVersion="{Binding DataContext.HighlightsVersion, RelativeSource={RelativeSource AncestorType=ListView}}"
                                                   MinimumMarkerHeight="1.2"
                                                   Panel.ZIndex="0"
                                                   Visibility="{Binding DataContext.SettingsVM.ShowMiniMap, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibilityConverter}}" />
@@ -549,9 +550,15 @@
                      Header="Regel-Treffer"
                      IsVisibleChanged="BottomTab_IsVisibleChanged"
                      Visibility="{Binding ShowRuleMatchesTab, Converter={StaticResource BoolToVisibilityConverter}}">
+                <!-- The matches are replaced with a single Reset. A list that follows the current item of
+                     its view would then select the first match whenever the selected one disappears
+                     (rule switched off, entry filtered out), and the log list would scroll to it.
+                     The selection is this list's own: a list that drops its selection must not
+                     clear the selection of the other lists. -->
                 <ListView x:Name="RuleMatchResultsListView"
                           ItemsSource="{Binding Source={StaticResource RuleMatchResultsGroupedView}}"
-                          SelectedItem="{Binding DataContext.SelectedRuleMatchResult, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}"
+                          IsSynchronizedWithCurrentItem="False"
+                          SelectedItem="{Binding SelectedRuleMatchResult, Mode=TwoWay}"
                           MouseDoubleClick="RuleMatchResultsListView_MouseDoubleClick"
                           Margin="8"
                           bh:ListViewBehaviors.FillRemainingColumnIndex="3"
