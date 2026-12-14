@@ -82,6 +82,51 @@ public class LogFileChunkLoaderTests
     }
 
     [Fact]
+    public async Task LoadAsync_StopsReadingAndReleasesFile_WhenEnumerationEndsEarly()
+    {
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            var lines = Enumerable.Range(0, 20000)
+                .Select(i => $"01.01.2025 10:00:{i % 60:00}.000|Info|Row-{i}")
+                .ToArray();
+            await File.WriteAllLinesAsync(tempFile, lines, TestContext.Current.CancellationToken);
+
+            var loader = new LogFileChunkLoader(new LegacyLogParser());
+            await foreach (var chunk in loader.LoadAsync([tempFile], 10, TestContext.Current.CancellationToken))
+            {
+                Assert.Equal(10, chunk.Entries.Count);
+                break;
+            }
+
+            // Fails with a sharing violation if the background reader still holds the file open.
+            File.Delete(tempFile);
+            Assert.False(File.Exists(tempFile));
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LoadAsync_PropagatesReadErrors()
+    {
+        var missingFile = Path.Combine(Path.GetTempPath(), "LogAlyzer-missing-" + Guid.NewGuid() + ".log");
+        var loader = new LogFileChunkLoader(new LegacyLogParser());
+
+        await Assert.ThrowsAsync<FileNotFoundException>(async () =>
+        {
+            await foreach (var _ in loader.LoadAsync([missingFile], 10, TestContext.Current.CancellationToken))
+            {
+            }
+        });
+    }
+
+    [Fact]
     public async Task LoadAsync_TwoFilesWithDifferentDates_AllEntriesKeepCorrectDate()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "LogAlyzerTests", "TwoFilesDifferentDates_" + Guid.NewGuid());
