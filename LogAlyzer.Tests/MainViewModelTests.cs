@@ -645,6 +645,64 @@ namespace LogAlyzer.Tests
             });
         }
 
+        /// <summary>
+        /// A reload cancels the pattern pass still running for the previous one. That pass must end
+        /// quietly; an exception would leave the async void reload handler and close the app.
+        /// </summary>
+        [Fact]
+        public void Reloading_WhileAPatternPassRuns_CancelsItWithoutAnException()
+        {
+            StaTestHelper.RunOnDispatcher(async () =>
+            {
+                var patternService = new LogPatternService(CreateTempDir("main_pattern_overlap_patterns"));
+                await patternService.SavePatternAsync(new LogPattern { Id = "timeout", Name = "Timeout", RegexPattern = "timeout" });
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                using var firstPassHeld = new ManualResetEventSlim();
+                using var releaseFirstPass = new ManualResetEventSlim();
+                var held = 0;
+                patternService.PatternMatched += (_, _) =>
+                {
+                    // Loading matches on the UI thread; hold the first pass off it, on its first entry.
+                    if (!dispatcher.CheckAccess() && Interlocked.Exchange(ref held, 1) == 0)
+                    {
+                        firstPassHeld.Set();
+                        releaseFirstPass.Wait();
+                    }
+                };
+
+                var previousPatternService = App.PatternService;
+                App.PatternService = patternService;
+                try
+                {
+                    AppSettingsManager.Initialize(CreateTempDir("main_pattern_overlap"));
+                    var vm = new MainViewModel(AppSettingsManager.Instance);
+                    vm.SettingsVM!.ShowPatternMatchPanel = true;
+
+                    var logPath = Path.Combine(CreateTempDir("main_pattern_overlap_files"), "app.log");
+                    File.WriteAllText(logPath,
+                        "01.01.2024 10:00:00.000 | ERROR | timeout 1\n" +
+                        "01.01.2024 10:00:01.000 | ERROR | timeout 2\n" +
+                        "01.01.2024 10:00:02.000 | ERROR | timeout 3\n");
+
+                    await vm.Lists[0].LoadFilesFromExternalAsync([logPath]);
+                    await WaitUntilAsync(() => firstPassHeld.IsSet);
+
+                    await vm.Lists[0].LoadFilesFromExternalAsync([logPath]);
+                    releaseFirstPass.Set();
+
+                    // The first pass checks its token on the next entry; an exception from it would
+                    // reach this dispatcher and fail the test.
+                    await Task.Delay(100);
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                }
+                finally
+                {
+                    releaseFirstPass.Set();
+                    App.PatternService = previousPatternService;
+                }
+            });
+        }
+
         // Two log lists with one rule match each, found by the same highlight rule.
         private static (MainViewModel Vm, LogListViewModel FirstList, LogListViewModel SecondList, LogFileEntry FirstMatch, LogFileEntry SecondMatch)
             CreateTwoListsWithRuleMatches(string name)

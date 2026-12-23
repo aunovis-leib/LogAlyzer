@@ -659,8 +659,8 @@ public partial class MainViewModel : ObservableObject
     {
         var replacement = new CancellationTokenSource();
         var previous = Interlocked.Exchange(ref current, replacement);
+        // Only cancel: the method that owns it may still read its token and disposes it when done.
         previous?.Cancel();
-        previous?.Dispose();
         return replacement;
     }
 
