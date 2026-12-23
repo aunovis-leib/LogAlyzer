@@ -38,6 +38,37 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
             return;
         }
 
+        RaiseReset();
+    }
+
+    /// <summary>
+    /// Replaces the whole content with the supplied items and raises a single Reset
+    /// notification instead of one Remove/Add notification per item.
+    /// </summary>
+    public void ReplaceAll(IEnumerable<T> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        CheckReentrancy();
+
+        // Materialize first: the source may be a lazy query over this very collection.
+        var newItems = new List<T>(items);
+        var hadItems = Items.Count > 0;
+        Items.Clear();
+        foreach (var item in newItems)
+        {
+            Items.Add(item);
+        }
+
+        if (!hadItems && Items.Count == 0)
+        {
+            return;
+        }
+
+        RaiseReset();
+    }
+
+    private void RaiseReset()
+    {
         OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(Count)));
         OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
         OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));

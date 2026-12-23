@@ -1,3 +1,4 @@
+using System.Globalization;
 using LogAlyzer.Models;
 using LogAlyzer.Services.Parsing;
 using Xunit;
@@ -133,5 +134,34 @@ public class ProfileLogParserTests
 
         Assert.True(ok);
         Assert.Equal(new DateTime(2025, 1, 1, 9, 0, 0, 0), entry.Date);
+    }
+
+    [Theory]
+    [InlineData("dd.MM.yyyy HH:mm:ss.fff", "15.06.2026 12:00:00.123")]
+    [InlineData("dd.MM.yyyy HH:mm:ss.fff", "29.03.2026 02:30:00.000")]
+    [InlineData("dd.MM.yyyy HH:mm:ss.fff", "25.10.2026 02:30:00.000")]
+    [InlineData("yyyy-MM-ddTHH:mm:ss.fffffff", "2025-01-01T10:00:00.1234567")]
+    [InlineData("'['yyyy-MM-dd HH:mm:ss,fff']'", "[2025-01-01 10:00:00,999]")]
+    public void TryParse_ReturnsSameTimestampAsFrameworkParsing(string dateFormat, string timestamp)
+    {
+        var parser = new ProfileLogParser(new ParserProfile { Name = "fast-path", DateFormat = dateFormat, Splitter = "|" });
+        var expected = DateTimeOffset.ParseExact(timestamp, dateFormat, CultureInfo.GetCultureInfo("de-DE")).LocalDateTime;
+
+        var ok = parser.TryParse(timestamp + "|Info|Hello", out var entry);
+
+        Assert.True(ok);
+        Assert.Equal(expected, entry.Date);
+        Assert.Equal(expected.ToBinary(), entry.Date.ToBinary());
+    }
+
+    [Fact]
+    public void TryParse_RemovesTabsFromType()
+    {
+        var parser = new ProfileLogParser(new ParserProfile { Name = "custom", DateFormat = "dd.MM.yyyy HH:mm:ss.fff", Splitter = "|" });
+
+        var ok = parser.TryParse("01.01.2025 10:00:00.000|War\tning|Hello", out var entry);
+
+        Assert.True(ok);
+        Assert.Equal(LogType.Warning, entry.Type);
     }
 }

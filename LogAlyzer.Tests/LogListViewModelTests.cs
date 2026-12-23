@@ -3,6 +3,7 @@ using System.Linq;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using LogAlyzer.Behaviors;
 using LogAlyzer.Models;
 using LogAlyzer.Services;
@@ -457,6 +458,48 @@ namespace LogAlyzer.Tests
                     // Würde StopAutoReload() aufrufen - sollte keine Exception werfen
 
                     Assert.False(settingsVm.AutoReloadLogFiles);
+                }
+                finally
+                {
+                    if (Directory.Exists(temp)) Directory.Delete(temp, true);
+                }
+            });
+        }
+
+        [Fact]
+        public void AutoReloadToggled_Disabled_KeepsAPendingFilterRefresh()
+        {
+            StaTestHelper.RunOnDispatcher(async () =>
+            {
+                var temp = CreateTempDir("autoreload_toggle_filter");
+                try
+                {
+                    AppSettingsManager.Initialize(temp);
+                    var settingsVm = new SettingsViewModel { MaxEntriesPerList = 1_000_000 };
+                    var listVm = new LogListViewModel(AppSettingsManager.Instance, null, settingsVm);
+
+                    var logFile = Path.Combine(temp, "test.log");
+                    File.WriteAllLines(logFile,
+                    [
+                        "01.12.2026 08:00:00.000 | INFO | alpha one",
+                        "01.12.2026 08:00:01.000 | INFO | beta two",
+                        "01.12.2026 08:00:02.000 | INFO | alpha three"
+                    ]);
+                    await listVm.LoadFilesFromExternalAsync([logFile]);
+                    settingsVm.AutoReloadLogFiles = true;
+
+                    var filterChanged = 0;
+                    listVm.FilterChanged += (_, _) => filterChanged++;
+
+                    // The filter text is applied after a short debounce; auto-reload is switched off
+                    // before that has run.
+                    listVm.FilterText = "alpha";
+                    settingsVm.AutoReloadLogFiles = false;
+                    await Task.Delay(800, TestContext.Current.CancellationToken);
+
+                    Assert.Equal(2, listVm.LogFilesView.Cast<LogFileEntry>().Count());
+                    Assert.Equal(2, listVm.FilteredEntryCount);
+                    Assert.True(filterChanged > 0, "FilterChanged was not raised for the new filter text.");
                 }
                 finally
                 {
