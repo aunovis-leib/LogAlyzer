@@ -46,6 +46,9 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     private DispatcherTimer? _debounceTimer;
     private DispatcherTimer? _filterDebounceTimer;
     private readonly Dictionary<string, long> _filePositions = new(StringComparer.OrdinalIgnoreCase);
+
+    // Lines read per file up to _filePositions, so that auto-reload numbers the lines it appends.
+    private readonly Dictionary<string, int> _fileLineCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _partialLineBuffers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, LogFileEntry> _incompleteEntryPerFile = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> _incompleteEntryDetailsPerFile = new(StringComparer.OrdinalIgnoreCase);
@@ -154,6 +157,12 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     {
         return [.. _currentLoadedFiles];
     }
+
+    /// <summary>
+    /// The entries selected in the list view: its live SelectedItems, which the view sets here.
+    /// Read it on the UI thread only.
+    /// </summary>
+    public IList? SelectedItems { get; set; }
 
     public bool TrySelectEntryByLineNumber(int lineNumber)
     {
@@ -977,6 +986,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                     {
                         // file truncated/rotated
                         lastPos = 0;
+                        _fileLineCounts.Remove(filePath);
                         _partialLineBuffers[filePath] = string.Empty;
                         _incompleteEntryPerFile.Remove(filePath);
                         _incompleteEntryDetailsPerFile.Remove(filePath);
@@ -1023,12 +1033,19 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                     }
 
                     var parser = GetActiveParser();
+                    var fileLine = _fileLineCounts.GetValueOrDefault(filePath);
+                    var fileIndex = (ushort)Math.Max(0, Array.FindIndex(
+                        _currentLoadedFiles,
+                        loadedFile => string.Equals(loadedFile, filePath, StringComparison.OrdinalIgnoreCase)));
 
                     foreach (var ln in lines)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        fileLine++;
                         if (parser.TryParse(ln, out var entry))
                         {
+                            entry.FileLineNumber = fileLine;
+                            entry.FileIndex = fileIndex;
                             if (currentEntry is not null)
                             {
                                 currentEntry.Detail = currentDetail is { Count: > 0 } ? [.. currentDetail] : [];
@@ -1044,6 +1061,8 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                         }
                         // else: no current entry and line didn't parse -> ignore
                     }
+
+                    _fileLineCounts[filePath] = fileLine;
 
                     // finalize or keep incomplete
                     if (currentEntry is not null)
@@ -1101,6 +1120,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
         // Reset file position tracking for this file
         _filePositions[clearedFilePath] = 0;
+        _fileLineCounts.Remove(clearedFilePath);
         _partialLineBuffers[clearedFilePath] = string.Empty;
         _incompleteEntryPerFile.Remove(clearedFilePath);
         _incompleteEntryDetailsPerFile.Remove(clearedFilePath);
@@ -1177,6 +1197,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                 var parser = GetActiveParser();
                 var maxEntries = Math.Max(1, _appSettings.Settings.SettingsView?.MaxEntriesPerList ?? int.MaxValue);
                 var loadedEntries = 0;
+                var linesReadPerFile = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
                 async Task LoadEntriesWithParserAsync(ILogParser effectiveParser)
                 {
@@ -1193,6 +1214,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                             sinceUiYield.Restart();
                         }
 
+                        linesReadPerFile[chunk.FileName] = (int)chunk.LinesRead;
                         var batch = new List<LogFileEntry>(chunk.Entries.Count);
                         foreach (var e in chunk.Entries)
                         {
@@ -1264,6 +1286,7 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                     if (File.Exists(filePath))
                     {
                         _filePositions[filePath] = new FileInfo(filePath).Length;
+                        _fileLineCounts[filePath] = linesReadPerFile.GetValueOrDefault(filePath);
                     }
                 }
             }

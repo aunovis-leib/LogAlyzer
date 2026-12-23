@@ -80,6 +80,12 @@ public partial class LogListView : UserControl
         if (_viewModel is not null)
         {
             _viewModel.CsvColumnsChanged -= OnCsvColumnsChanged;
+
+            // A rebuilt host may already show the view model in another view.
+            if (ReferenceEquals(_viewModel.SelectedItems, LogsListView.SelectedItems))
+            {
+                _viewModel.SelectedItems = null;
+            }
         }
 
         _viewModel = DataContext as LogListViewModel;
@@ -87,6 +93,7 @@ public partial class LogListView : UserControl
         if (_viewModel is not null)
         {
             _viewModel.CsvColumnsChanged += OnCsvColumnsChanged;
+            _viewModel.SelectedItems = LogsListView.SelectedItems;
             RebuildColumns(_viewModel);
         }
     }

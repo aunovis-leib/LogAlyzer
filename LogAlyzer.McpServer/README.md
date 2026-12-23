@@ -28,7 +28,7 @@ The server does **not** analyze logs on its own. It delegates parsing to the exi
   - `maxEntries` (integer, optional) – limit for returned entries (default `1000`)
 - Output: JSON with
   - `filePath`, `profile`, `returnedEntryCount`, `truncated`
-  - `entries[]` with `date`, `isTimeOnlyTimestamp`, `type`, `text`, `detail`, `rawLine`
+  - `entries[]` with `date`, `isTimeOnlyTimestamp`, `fileLine`, `type`, `text`, `detail`, `rawLine`
 
 Dates come from the parsed log **line content** (via the existing parsers), not from the file name.
 
@@ -41,8 +41,7 @@ Dates come from the parsed log **line content** (via the existing parsers), not 
 - Output:
   - Snapshot of currently loaded parsed entries from the **running LogAlyzer app**.
   - Includes `generatedAtUtc`, `listCount`, `returnedEntryCount`, `truncated`, and `lists[]`.
-
-This is the preferred tool when an agent should use the live program state instead of parsing files itself.
+  - Whole entries in view order, without paging: for large logs use `search_live_entries`.
 
 ### `get_live_open_files`
 
@@ -57,6 +56,8 @@ This is the preferred tool when an agent should use the live program state inste
   - `pipeName` (string, optional) – default `LogAlyzer.LiveTools`
 - Output:
   - Current selection snapshot (`hasSelection`, `listIndex`, `lineNumber`, entry payload).
+  - `selections[]`: the entries selected in each list (multi-selection), at most 100 per list,
+    with the fields of `search_live_entries`.
 
 ### `select_live_entry` (action)
 
@@ -96,7 +97,38 @@ This is the preferred tool when an agent should use the live program state inste
   - Action result from running app (`success`, `listIndex`, `fromDate`, `toDate`, `fromTime`, `toTime`, `error`).
 - Note: `get_live_loaded_log_lines` returns entries from the **filtered/visible** view of each list,
   so combining `set_live_time_filter` (and/or `set_live_filter_text`) with `get_live_loaded_log_lines`
-  is the preferred way to inspect a specific time range or gap without pulling all loaded entries.
+  is one way to inspect a time range; `search_live_entries` does it without changing the view.
+
+### Query tools for large logs
+
+`search_live_entries`, `summarize_live_entries` and `get_live_entry_context` evaluate the entries
+inside the running app and return only the result, each answer below ~20 KB. They share these
+optional filters:
+
+- `listIndex` – default: the list with the selected entry, else `0`
+- `query` (+ `regex: true`) – text in the entry or its detail lines (stack trace); also traces IDs
+- `levels` – e.g. `["Error", "Warning"]`
+- `source` / `logger` – parts of the text that the parser profile's **Source Pattern** splits off
+  (default: `'18,5 Zoll<TL.Api.Qds.QdsClient20>' => message` gives source `18,5 Zoll`,
+  logger `TL.Api.Qds.QdsClient20` and the message)
+- `from` / `to` – inclusive, with date and time, e.g. `2026-12-21T16:10:00`
+- `exclude` – regexes for known noise, e.g. `AutofacPluginLoader.*No trusted key found`
+
+Entries carry `line` (the entry number in LogAlyzer, for `select_live_entry`), `fileLine` (the
+line in the file), `file` (only with several files in the list), `time`, `level` (as text),
+`source`, `logger`, `message` and `detailLines`. `fields` picks others: `text`, `detail` (first
+30 lines), `rawLine`.
+
+- `search_live_entries` – the matches in load order; `cursor` = `nextCursor` of the previous page,
+  `limit` (default 50).
+- `summarize_live_entries` – time range, count per level, and the most frequent error and warning
+  messages with numbers, GUIDs and thumbprints replaced by `<n>`, `<guid>`, `<hex>`, each with
+  count, first and last time and `exampleLine`. `top` (default 15), `groupBySource`.
+- `get_live_entry_context` – an entry (`lineNumber`, default: the selected one) with `before` and
+  `after` neighbours (default 10 each), `sameSource` for neighbours of its source only.
+
+Several files, e.g. rotated archives, can be searched together by loading them into one list with
+`load_live_files`.
 
 ## Run locally
 
@@ -138,5 +170,4 @@ builds `LogAlyzer`, into the same output folders that the app and the tests use.
 ## Next extension ideas
 
 - Add path allow-list validation for `get_parsed_log_lines`.
-- Add filtering by log type or time range on top of the parsed entries.
 - Add structured tool outputs instead of text-wrapped JSON for richer clients.

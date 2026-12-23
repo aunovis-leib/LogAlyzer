@@ -11,10 +11,7 @@ public sealed class LiveToolPipeServer : IDisposable
 
     private readonly string _pipeName;
     private readonly Func<LivePipeRequest, Task<object>> _requestHandler;
-    private readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
+    private readonly JsonSerializerOptions _jsonOptions = LiveLogQuery.JsonOptions;
 
     private CancellationTokenSource? _cts;
     private Task? _serverTask;
@@ -106,9 +103,11 @@ public sealed class LiveToolPipeServer : IDisposable
         {
             request = JsonSerializer.Deserialize<LivePipeRequest>(line, _jsonOptions);
         }
-        catch
+        catch (Exception ex)
         {
-            request = null;
+            // Names the argument with the wrong type, e.g. 'levels' given as a string.
+            await writer.WriteLineAsync(JsonSerializer.Serialize(LivePipeResponse.CreateError($"Invalid request: {ex.Message}"), _jsonOptions)).ConfigureAwait(false);
+            return;
         }
 
         if (request is null || string.IsNullOrWhiteSpace(request.Command))
@@ -154,6 +153,24 @@ public sealed class LivePipeRequest
     public DateTime? ToDate { get; set; }
     public TimeOnly? FromTime { get; set; }
     public TimeOnly? ToTime { get; set; }
+
+    // Search, summary and context, see LiveLogQuery.
+    public string? Query { get; set; }
+    public bool? Regex { get; set; }
+    public string[]? Levels { get; set; }
+    public string? Source { get; set; }
+    public string? Logger { get; set; }
+    public string? From { get; set; }
+    public string? To { get; set; }
+    public string[]? Exclude { get; set; }
+    public string[]? Fields { get; set; }
+    public int? Cursor { get; set; }
+    public int? Limit { get; set; }
+    public int? Before { get; set; }
+    public int? After { get; set; }
+    public bool? SameSource { get; set; }
+    public bool? GroupBySource { get; set; }
+    public int? Top { get; set; }
 }
 
 public sealed class LivePipeResponse

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.IO.Pipes;
 using System.Globalization;
+using System.Text.Encodings.Web;
 using LogAlyzer.McpServer;
 using LogAlyzer.Models;
 using LogAlyzer.Services;
@@ -10,7 +11,10 @@ using LogAlyzer.Services.Parsing;
 
 var jsonOptions = new JsonSerializerOptions
 {
-    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+
+    // The default escapes every quote of the JSON text inside the result as \u0022.
+    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
 };
 
 var reader = new McpMessageReader(Console.OpenStandardInput());
@@ -59,7 +63,7 @@ while (reader.TryReadMessage(out var payload))
                 serverInfo = new
                 {
                     name = "logalyzer-mcp-server",
-                    version = "0.2.0"
+                    version = "0.3.0"
                 }
             }, jsonOptions);
             break;
@@ -111,7 +115,7 @@ while (reader.TryReadMessage(out var payload))
                     new
                     {
                         name = "get_live_loaded_log_lines",
-                        description = "Reads currently loaded parsed log lines from the running LogAlyzer app via named pipe.",
+                        description = "Reads currently loaded parsed log lines from the running LogAlyzer app via named pipe, whole entries in the order the list shows them, without paging. For large logs use search_live_entries.",
                         inputSchema = new
                         {
                             type = "object",
@@ -157,7 +161,7 @@ while (reader.TryReadMessage(out var payload))
                     new
                     {
                         name = "get_live_selected_entry",
-                        description = "Reads the currently selected log entry from the running LogAlyzer app via named pipe.",
+                        description = "Reads the currently selected log entry from the running LogAlyzer app via named pipe. 'selections' lists the entries selected in each list (multi-selection, at most 100 per list).",
                         inputSchema = new
                         {
                             type = "object",
@@ -203,7 +207,7 @@ while (reader.TryReadMessage(out var payload))
                     new
                     {
                         name = "load_live_files",
-                        description = "Loads one or more files into a target list in the running LogAlyzer app.",
+                        description = "Loads one or more files into a target list in the running LogAlyzer app. Several files, e.g. the rotated archives 'Service.log-YYYYMMDD-HHMMSS.log' of a time range in chronological order, are loaded into the list together; the field 'file' of the search results then tells them apart.",
                         inputSchema = new
                         {
                             type = "object",
@@ -302,6 +306,55 @@ while (reader.TryReadMessage(out var payload))
                             },
                             required = new[] { "listIndex" }
                         }
+                    },
+                    new
+                    {
+                        name = "search_live_entries",
+                        description = "Searches the entries loaded in a list of the running LogAlyzer app and returns only the matches, in load order (file order), one page below ~20 KB at a time. Pass 'nextCursor' as 'cursor' for the next page; 'matchCount' counts the matches from the cursor on. 'line' is the entry number in LogAlyzer (for select_live_entry and get_live_entry_context), 'fileLine' the line in the file. Without filters it pages through all entries. Example: all errors of source 'Z-Achse' between 16:10 and 16:25: levels ['Error'], source 'Z-Achse', from '2026-12-21T16:10:00', to '2026-12-21T16:25:59.999'.",
+                        inputSchema = new
+                        {
+                            type = "object",
+                            properties = LiveQueryProperties(new()
+                            {
+                                ["cursor"] = new { type = "integer", description = "The 'nextCursor' of the previous page. Omit for the first page." },
+                                ["limit"] = new { type = "integer", description = "Maximum entries per page (default 50, at most 500); the size limit may return fewer." },
+                                ["fields"] = LiveFieldsProperty()
+                            }),
+                            required = Array.Empty<string>()
+                        }
+                    },
+                    new
+                    {
+                        name = "summarize_live_entries",
+                        description = "Summarizes the entries of a list of the running LogAlyzer app: time range, count per level, and the most frequent error and warning messages, with numbers, GUIDs and certificate thumbprints replaced by <n>, <guid> and <hex>, each with count, first and last time and the line of its first occurrence. The filters of search_live_entries apply, e.g. 'exclude' for known noise.",
+                        inputSchema = new
+                        {
+                            type = "object",
+                            properties = LiveQueryProperties(new()
+                            {
+                                ["top"] = new { type = "integer", description = "Messages per level (default 15, at most 50)." },
+                                ["groupBySource"] = new { type = "boolean", description = "Count the messages of each source separately." }
+                            }),
+                            required = Array.Empty<string>()
+                        }
+                    },
+                    new
+                    {
+                        name = "get_live_entry_context",
+                        description = "Returns an entry of a list of the running LogAlyzer app with the entries before and after it, in load order. Default: the selected entry. The filters of search_live_entries apply to the neighbours, e.g. 'exclude' for known noise.",
+                        inputSchema = new
+                        {
+                            type = "object",
+                            properties = LiveQueryProperties(new()
+                            {
+                                ["lineNumber"] = new { type = "integer", description = "The 'line' of the entry. Default: the selected entry." },
+                                ["before"] = new { type = "integer", description = "Entries before it (default 10, at most 200)." },
+                                ["after"] = new { type = "integer", description = "Entries after it (default 10, at most 200)." },
+                                ["sameSource"] = new { type = "boolean", description = "Only neighbours with the same source as the entry." },
+                                ["fields"] = LiveFieldsProperty()
+                            }),
+                            required = Array.Empty<string>()
+                        }
                     }
                 }
             }, jsonOptions);
@@ -365,6 +418,18 @@ static async Task HandleToolCallAsync(McpMessageWriter writer, JsonObject messag
 
         case "set_live_time_filter":
             await SetLiveTimeFilterAsync(writer, id, arguments, jsonOptions);
+            break;
+
+        case "search_live_entries":
+            await ForwardLiveQueryAsync(writer, id, "search_entries", arguments, jsonOptions);
+            break;
+
+        case "summarize_live_entries":
+            await ForwardLiveQueryAsync(writer, id, "summarize_entries", arguments, jsonOptions);
+            break;
+
+        case "get_live_entry_context":
+            await ForwardLiveQueryAsync(writer, id, "get_entry_context", arguments, jsonOptions);
             break;
 
         default:
@@ -451,6 +516,7 @@ static async Task GetParsedLogLinesAsync(McpMessageWriter writer, JsonNode id, J
             {
                 date = entry.Date,
                 isTimeOnlyTimestamp = entry.IsTimeOnlyTimestamp,
+                fileLine = entry.FileLineNumber,
                 type = entry.Type.ToString(),
                 text = entry.Text,
                 detail = entry.Detail,
@@ -803,6 +869,51 @@ static void HandleLivePipeResponse(McpMessageWriter writer, JsonNode id, JsonObj
 
     WriteToolResult(writer, id, responseObject["data"] ?? new JsonObject(), jsonOptions);
 }
+
+// The app checks the arguments of the query tools, so they go to it as they are.
+static async Task ForwardLiveQueryAsync(McpMessageWriter writer, JsonNode id, string command, JsonObject? arguments, JsonSerializerOptions jsonOptions)
+{
+    var request = arguments?.DeepClone() as JsonObject ?? new JsonObject();
+    request["command"] = command;
+    var response = await SendLivePipeRequestAsync(request, GetPipeName(arguments), jsonOptions);
+    HandleLivePipeResponse(writer, id, response, jsonOptions);
+}
+
+// The filters that search_live_entries, summarize_live_entries and get_live_entry_context share.
+static Dictionary<string, object> LiveQueryProperties(Dictionary<string, object> toolProperties)
+{
+    var properties = new Dictionary<string, object>
+    {
+        ["listIndex"] = new { type = "integer", description = "Zero-based list index. Default: the list with the selected entry, else 0." },
+        ["query"] = new { type = "string", description = "Text the entry or one of its detail lines (stack trace) must contain, case-insensitive. Also finds IDs, e.g. a record ID or an image GUID." },
+        ["regex"] = new { type = "boolean", description = "Treat 'query' as a .NET regular expression." },
+        ["levels"] = new { type = "array", items = new { type = "string", @enum = new[] { "Error", "Warning", "Info", "Debug" } }, description = "Only entries of these levels." },
+        ["source"] = new { type = "string", description = "Text the source must contain, e.g. 'Z-Achse'. The parser profile's source pattern splits a text like '18,5 Zoll<TL.Api.Qds.QdsClient20>' => message into source '18,5 Zoll', logger and message." },
+        ["logger"] = new { type = "string", description = "Text the logger must contain, e.g. 'QdsClient20'." },
+        ["from"] = new { type = "string", description = "Inclusive start with date and time, e.g. '2026-12-21T16:10:00'." },
+        ["to"] = new { type = "string", description = "Inclusive end with date and time, e.g. '2026-12-21T16:25:59.999'." },
+        ["exclude"] = new { type = "array", items = new { type = "string" }, description = "Regular expressions for known noise: entries whose text matches one are left out, e.g. 'AutofacPluginLoader.*No trusted key found'." },
+        ["pipeName"] = new { type = "string", description = "Optional pipe name. Default is 'LogAlyzer.LiveTools'." }
+    };
+
+    foreach (var (name, schema) in toolProperties)
+    {
+        properties[name] = schema;
+    }
+
+    return properties;
+}
+
+static object LiveFieldsProperty() => new
+{
+    type = "array",
+    items = new
+    {
+        type = "string",
+        @enum = new[] { "line", "fileLine", "file", "time", "level", "source", "logger", "message", "text", "detail", "detailLines", "rawLine" }
+    },
+    description = "Fields per entry. Default: line, fileLine, file (only with several files), time, level, source, logger, message, detailLines. 'detail' gives the stack trace (first 30 lines), 'text' the whole text, 'rawLine' the line as in the file."
+};
 
 static string GetPipeName(JsonObject? arguments)
 {

@@ -1,6 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LogAlyzer.Models;
+using LogAlyzer.Services.LiveIpc;
 using System.IO;
 using System.Collections.ObjectModel;
 using System.Threading;
@@ -736,6 +737,7 @@ public partial class MainViewModel : ObservableObject
 
     public LiveSelectedEntrySnapshot GetSelectedEntrySnapshot()
     {
+        var selections = GetLiveSelections();
         for (var listIndex = 0; listIndex < Lists.Count; listIndex++)
         {
             var selected = Lists[listIndex].SelectedEntry;
@@ -753,10 +755,58 @@ public partial class MainViewModel : ObservableObject
                 selected.Type,
                 selected.Text,
                 selected.RawLine,
-                selected.Detail);
+                selected.Detail,
+                selections);
         }
 
-        return new LiveSelectedEntrySnapshot(false, null, null, null, null, null, null, null, null);
+        return new LiveSelectedEntrySnapshot(false, null, null, null, null, null, null, null, null, selections);
+    }
+
+    /// <summary>
+    /// Copies the entries of a list for <see cref="LiveLogQuery"/>, which runs off the UI thread.
+    /// Without a list index: the list with the selected entry, else the first list.
+    /// </summary>
+    public LiveLogQuerySource GetLiveQuerySource(int? listIndex)
+    {
+        var index = listIndex ?? Lists.Select((list, i) => list.SelectedEntry is null ? -1 : i).FirstOrDefault(i => i >= 0);
+        if (index < 0 || index >= Lists.Count)
+        {
+            throw new ArgumentException($"Invalid listIndex {index}; there are {Lists.Count} lists.");
+        }
+
+        return CreateLiveQuerySource(index, Lists[index].LogFilesEntries.ToArray());
+    }
+
+    private LiveLogQuerySource CreateLiveQuerySource(int listIndex, IReadOnlyList<LogFileEntry> entries)
+    {
+        var list = Lists[listIndex];
+        return new LiveLogQuerySource(
+            listIndex,
+            entries,
+            list.GetLoadedFilesSnapshot(),
+            list.SelectedProfile?.SourcePattern ?? ParserProfile.DefaultSourcePattern,
+            list.SelectedEntry?.LineNumber);
+    }
+
+    // The entries selected in each list (multi-selection), in line order and within the answer limit.
+    private List<LiveListSelection> GetLiveSelections()
+    {
+        const int MaxSelectedEntries = 100;
+        var selections = new List<LiveListSelection>();
+        for (var listIndex = 0; listIndex < Lists.Count; listIndex++)
+        {
+            var selectedItems = Lists[listIndex].SelectedItems;
+            if (selectedItems is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            var selected = selectedItems.OfType<LogFileEntry>().Take(MaxSelectedEntries).OrderBy(entry => entry.LineNumber);
+            var query = new LiveLogQuery(CreateLiveQuerySource(listIndex, []), new LivePipeRequest());
+            selections.Add(new LiveListSelection(listIndex, selectedItems.Count, query.FormatWithinLimit(selected)));
+        }
+
+        return selections;
     }
 
     public bool TrySelectEntry(int listIndex, int lineNumber)
@@ -877,7 +927,14 @@ public sealed record LiveSelectedEntrySnapshot(
     LogType? Type,
     string? Text,
     string? RawLine,
-    string[]? Detail);
+    string[]? Detail,
+    IReadOnlyList<LiveListSelection> Selections);
+
+/// <summary>The entries selected in a list; <see cref="Entries"/> holds at most 100 of them.</summary>
+public sealed record LiveListSelection(
+    int ListIndex,
+    int SelectedCount,
+    IReadOnlyList<Dictionary<string, object>> Entries);
 
 public sealed record LiveSetFilterTextActionResult(
     bool Success,

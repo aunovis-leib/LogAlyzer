@@ -55,6 +55,15 @@ namespace LogAlyzer
                 return actionResult;
             }
 
+            if (LiveLogQuery.Handles(request.Command))
+            {
+                // Copies the entries on the UI thread and reads them off it, so a search does not freeze the app.
+                var source = await Dispatcher.InvokeAsync(() =>
+                    (_mainViewModel ?? throw new InvalidOperationException("MainViewModel is not available."))
+                        .GetLiveQuerySource(request.ListIndex));
+                return await Task.Run(() => new LiveLogQuery(source, request).Execute());
+            }
+
             return await Dispatcher.InvokeAsync<object>(() =>
             {
                 if (_mainViewModel is null)

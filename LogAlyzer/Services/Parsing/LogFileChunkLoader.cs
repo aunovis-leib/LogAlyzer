@@ -141,6 +141,8 @@ public sealed class LogFileChunkLoader(ILogParser parser)
             if (_parser.TryParse(line, out var entry))
             {
                 parsedLines++;
+                entry.FileLineNumber = (int)linesRead;
+                entry.FileIndex = (ushort)fileIndex;
                 if (currentEntry is not null)
                 {
                     currentEntry.Detail = currentDetail is { Count: > 0 } ? [.. currentDetail] : [];

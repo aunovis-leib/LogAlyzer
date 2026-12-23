@@ -553,6 +553,33 @@ namespace LogAlyzer.Tests
         }
 
         /// <summary>
+        /// The live tools name an entry by its line in the file as well. Auto-reload counts on from
+        /// where the load stopped, across the detail lines of a stack trace.
+        /// </summary>
+        [Fact]
+        public void LiveQuerySource_NumbersTheFileLines_AlsoOfAppendedEntries()
+        {
+            StaTestHelper.RunOnDispatcher(async () =>
+            {
+                AppSettingsManager.Initialize(CreateTempDir("main_live_file_lines"));
+                var vm = new MainViewModel(AppSettingsManager.Instance);
+                var list = vm.Lists[0];
+                var logPath = Path.Combine(CreateTempDir("main_live_file_lines_files"), "first.log");
+                File.WriteAllText(logPath,
+                    "01.01.2024 10:00:00.000 | ERROR | first\n   at Stack.Frame()\n01.01.2024 10:00:01.000 | INFO | second\n");
+                await list.LoadFilesFromExternalAsync([logPath]);
+
+                File.AppendAllText(logPath, "   at Stack.Frame()\n01.01.2024 10:00:02.000 | INFO | appended\n");
+                RunAutoReloadPass(list, logPath);
+                await WaitUntilAsync(() => list.LogFilesEntries.Count == 3 && !IsAutoReloadPassRunning(list));
+
+                var source = vm.GetLiveQuerySource(0);
+                Assert.Equal([1, 2, 3], source.Entries.Select(entry => entry.LineNumber));
+                Assert.Equal([1, 3, 5], source.Entries.Select(entry => entry.FileLineNumber));
+            });
+        }
+
+        /// <summary>
         /// A list added with the plus button must be subscribed once, like the first list.
         /// Subscribed twice, every event of the list ran its handler twice.
         /// </summary>

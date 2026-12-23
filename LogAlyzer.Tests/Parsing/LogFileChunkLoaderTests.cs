@@ -46,6 +46,9 @@ public class LogFileChunkLoaderTests
             var third = chunks[1].Entries[0];
             Assert.Equal(LogType.Debug, third.Type);
             Assert.Empty(third.Detail);
+
+            // The line in the file, past the detail lines.
+            Assert.Equal([1, 3, 6], new[] { first, second, third }.Select(entry => entry.FileLineNumber));
         }
         finally
         {

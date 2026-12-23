@@ -278,6 +278,10 @@
                             <TextBox Width="80"
                                     Text="{Binding TimeOffsetMinutes, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
 
+                            <TextBlock Text="Source Pattern (Regex mit source, logger, message)"
+                                    Margin="0,8,0,0"/>
+                            <TextBox Text="{Binding SourcePattern, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+
                             <Separator Margin="0,12,0,4"/>
                             <CheckBox Content="CSV parsen"
                                     IsChecked="{Binding IsCsv, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>

@@ -8,7 +8,11 @@ namespace LogAlyzer.Models
 {
     public class ParserProfile : INotifyPropertyChanged
     {
+        /// <summary>Splits a text like <c>'18,5 Zoll&lt;TL.Api.Qds.QdsClient20&gt;' =&gt; Calling method ...</c>.</summary>
+        public const string DefaultSourcePattern = @"^'(?<source>[^'<]*)(?:<(?<logger>[^>']*)>)?'\s*=>\s*(?<message>.*)$";
+
         private string _name = string.Empty;
+        private string? _sourcePattern = DefaultSourcePattern;
         private string _dateFormat = "dd.MM.yyyy HH:mm:ss.fff";
         private string _splitter = "|";
         private string? _contextDatePrefix;
@@ -62,6 +66,16 @@ namespace LogAlyzer.Models
         {
             get => _timeOffsetMinutes;
             set => SetField(ref _timeOffsetMinutes, value);
+        }
+
+        /// <summary>
+        /// Regex with the optional groups <c>source</c>, <c>logger</c> and <c>message</c> that splits an
+        /// entry's text for the live MCP tools. Empty: the text is not split.
+        /// </summary>
+        public string? SourcePattern
+        {
+            get => _sourcePattern;
+            set => SetField(ref _sourcePattern, value);
         }
 
         /// <summary>When true, files are parsed as CSV (also auto-enabled for *.csv files).</summary>

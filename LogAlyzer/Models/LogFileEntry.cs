@@ -16,6 +16,16 @@ namespace LogAlyzer.Models
     public class LogFileEntry : INotifyPropertyChanged
     {
         public int LineNumber { get; set; }
+
+        /// <summary>The 1-based line of the entry in its file; 0 when unknown.</summary>
+        public int FileLineNumber { get; set; }
+
+        /// <summary>
+        /// Index of the entry's file among the files loaded into its list. A ushort, like the
+        /// int above, fits into the padding of the object, so the entry does not grow.
+        /// </summary>
+        public ushort FileIndex { get; set; }
+
         public DateTime Date { get; set; }
         public bool IsTimeOnlyTimestamp { get; set; }
         public string DateDisplay => IsTimeOnlyTimestamp
