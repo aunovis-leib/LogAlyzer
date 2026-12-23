@@ -122,7 +122,8 @@ public sealed class LogMiniMap : FrameworkElement
 
         var width = ActualWidth;
         var height = ActualHeight;
-        if (width <= 0 || height <= 0 || Entries is null || !IsVisible)
+        // Also draw while not visible: when the scroll bar shows again, nothing renders a second time.
+        if (width <= 0 || height <= 0 || Entries is null)
         {
             return;
         }
