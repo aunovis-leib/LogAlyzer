@@ -254,6 +254,10 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
 
     // Smallest batch committed to the visible collection while loading progressively.
     private const int MinProgressiveCommitSize = 2000;
+
+    // While loading, the UI thread repaints and takes input at least this often.
+    private const int UiYieldIntervalMs = 50;
+
     public bool ShowRuleMatchesTab => RuleMatchResults.Count > 0;
 
     [ObservableProperty]
@@ -1168,8 +1172,18 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
                 async Task LoadEntriesWithParserAsync(ILogParser effectiveParser)
                 {
                     var loader = new LogFileChunkLoader(effectiveParser);
+                    var sinceUiYield = Stopwatch.StartNew();
                     await foreach (var chunk in loader.LoadAsync(fileNames, 2000, token))
                     {
+                        // Buffered chunks arrive without a real await, so while the parser stays ahead
+                        // this loop would hold the UI thread: no repaint, no Cancel click.
+                        if (sinceUiYield.ElapsedMilliseconds >= UiYieldIntervalMs)
+                        {
+                            await Dispatcher.Yield(DispatcherPriority.Background);
+                            token.ThrowIfCancellationRequested();
+                            sinceUiYield.Restart();
+                        }
+
                         var batch = new List<LogFileEntry>(chunk.Entries.Count);
                         foreach (var e in chunk.Entries)
                         {
