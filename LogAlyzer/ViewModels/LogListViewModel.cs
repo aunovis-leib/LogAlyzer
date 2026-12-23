@@ -7,6 +7,7 @@ using LogAlyzer.Services.Parsing;
 using Microsoft.Win32;
 using System.Collections.ObjectModel;
 using System.Collections;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -132,6 +133,13 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
     public event EventHandler? OpenSettingsRequested;
     public Action<string>? SetGlobalSearchText { get; set; }
     private bool _suppressAvailableTypesUpdate;
+
+    // The first and last day of LogFilesEntries, kept up to date as entries are added, so that an
+    // auto-reload append does not scan all entries again. It describes the collection only while
+    // _entryDayRangeCount equals its count; any other change than an Add drops it.
+    private (DateTime First, DateTime Last)? _entryDayRange;
+    private int _entryDayRangeCount;
+
     private RangeObservableCollection<LogFileEntry> _logFilesEntries = [];
     public RangeObservableCollection<LogFileEntry> LogFilesEntries
     {
@@ -711,8 +719,9 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         // Initialize default sort by Date
         ApplySortOrder(CreateDefaultSortOrder());
 
-        LogFilesEntries.CollectionChanged += (_, __) =>
+        LogFilesEntries.CollectionChanged += (_, e) =>
         {
+            TrackEntryDayRange(e);
             if (_suppressAvailableTypesUpdate) return;
             UpdateAvailableTypes();
             UpdateAvailableDates();
@@ -1762,8 +1771,62 @@ public partial class LogListViewModel : ObservableObject, INotifyDataErrorInfo
         {
             return;
         }
-        FilterFromDate = LogFilesEntries.Min(e => e.Date.Date);
-        FilterToDate = LogFilesEntries.Max(e => e.Date.Date);
+
+        var (first, last) = GetEntryDayRange();
+        FilterFromDate = first;
+        FilterToDate = last;
+    }
+
+    /// <summary>
+    /// The first and last day of the entries. Scans all entries only when the range kept by
+    /// <see cref="TrackEntryDayRange"/> does not describe them.
+    /// </summary>
+    private (DateTime First, DateTime Last) GetEntryDayRange()
+    {
+        if (_entryDayRange is { } kept && _entryDayRangeCount == LogFilesEntries.Count)
+        {
+            return kept;
+        }
+
+        var first = DateTime.MaxValue;
+        var last = DateTime.MinValue;
+        foreach (var entry in LogFilesEntries)
+        {
+            var day = entry.Date.Date;
+            if (day < first) first = day;
+            if (day > last) last = day;
+        }
+
+        _entryDayRange = (first, last);
+        _entryDayRangeCount = LogFilesEntries.Count;
+        return (first, last);
+    }
+
+    /// <summary>
+    /// Widens the kept day range by added entries; drops it on any other change, or when it did not
+    /// describe the entries before the change.
+    /// </summary>
+    private void TrackEntryDayRange(NotifyCollectionChangedEventArgs e)
+    {
+        if (_entryDayRange is not { } kept
+            || e.Action != NotifyCollectionChangedAction.Add
+            || e.NewItems is null
+            || _entryDayRangeCount + e.NewItems.Count != LogFilesEntries.Count)
+        {
+            _entryDayRange = null;
+            return;
+        }
+
+        var (first, last) = kept;
+        foreach (LogFileEntry entry in e.NewItems)
+        {
+            var day = entry.Date.Date;
+            if (day < first) first = day;
+            if (day > last) last = day;
+        }
+
+        _entryDayRange = (first, last);
+        _entryDayRangeCount = LogFilesEntries.Count;
     }
 
     /// <summary>

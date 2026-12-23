@@ -297,6 +297,60 @@ namespace LogAlyzer.Tests
             });
         }
 
+        [Fact]
+        public void DateRange_FollowsAppendedEntries_AndIsScannedAgainAfterOtherChanges()
+        {
+            RunOnDispatcher(() =>
+            {
+                var temp = CreateTempDir("date_range");
+                try
+                {
+                    var (vm, _) = CreateViewModel(temp, fastLoadMode: false);
+                    static LogFileEntry Entry(int day) => new()
+                    {
+                        Date = new DateTime(2026, 12, day, 12, 0, 0, DateTimeKind.Local),
+                        Type = LogType.Info,
+                        Text = "day " + day
+                    };
+                    void Append(params LogFileEntry[] entries) => typeof(LogListViewModel)
+                        .GetMethod("AppendReloadedEntries", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(vm, [entries.ToList()]);
+                    void AssertRange(int firstDay, int lastDay)
+                    {
+                        Assert.Equal(new DateTime(2026, 12, firstDay, 0, 0, 0, DateTimeKind.Local), vm.FilterFromDate);
+                        Assert.Equal(new DateTime(2026, 12, lastDay, 0, 0, 0, DateTimeKind.Local), vm.FilterToDate);
+                    }
+
+                    var first = Entry(2);
+                    vm.LogFilesEntries.Add(first);
+                    vm.LogFilesEntries.Add(Entry(4));
+                    AssertRange(2, 4);
+
+                    // Appended entries widen the range at both ends.
+                    var earlier = Entry(1);
+                    Append(Entry(6), earlier);
+                    AssertRange(1, 6);
+
+                    // Removing entries can narrow the range, so it is scanned again.
+                    vm.LogFilesEntries.Remove(earlier);
+                    AssertRange(2, 6);
+                    vm.LogFilesEntries.Remove(first);
+                    AssertRange(4, 6);
+
+                    // A bulk add (Reset) is scanned again too.
+                    vm.LogFilesEntries.AddRange([Entry(8)]);
+                    AssertRange(4, 8);
+                    Append(Entry(9));
+                    AssertRange(4, 9);
+                    return Task.CompletedTask;
+                }
+                finally
+                {
+                    DeleteTempDir(temp);
+                }
+            });
+        }
+
         private static (LogListViewModel ViewModel, SettingsViewModel Settings) CreateViewModel(string settingsDir, bool fastLoadMode)
         {
             AppSettingsManager.Initialize(settingsDir);
